@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v20';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v21';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -1000,17 +1000,22 @@
   const LIGHT_RES = [1920, 1440];
   /* "기본 카메라처럼"의 대비. 2026-12-25 사용자가 보낸 사진 3쌍(기본 카메라 / 이 앱)의 같은 물체 색을 비교해 정했다:
      대비 1.12 가 가장 가깝고, 채도를 올리면 오히려 멀어졌다. 두 번째 사진 3쌍에서는 밝기가 사진마다 반대로 틀려서
-     고정값 대신 찍을 때 고르는 "밝기"(brightOf)를 넣었다. */
+     고정값 대신 찍을 때 고르는 "밝기"(brightOf)를 넣었다.
+     v20 을 아이폰에서 써 본 사용자가 이 진한 색이 좋고 "아이폰식"은 너무 밝다고 했다(2026-12-25). 바꾸지 말 것. */
   const LOOK = { c: 1.12 };
   const cam = {
     stream: null, mode: 'photo', facing: 'environment', deviceId: null, label: '', devices: [], zoom: null, z: 1,
     rec: null, grabbing: false, queue: Promise.resolve(), saved: 0, pending: 0, failed: 0,
-    canTorch: false, torch: false, count: null, lastId: null, lensKey: '', tok: 0, opening: 0, burst: null, last: '', quiet: false
+    canTorch: false, torch: false, count: null, lastId: null, lensKey: '', tok: 0, opening: 0, burst: null, last: '', quiet: false, heavy: 0, again: []
   };
   const camCfg = () => (S && S.cfg) || {};
   const lookOn = () => camCfg().camLook !== 'raw';
   const area = t => { const s = t && t.getSettings ? t.getSettings() : {}; return (s.width || 0) * (s.height || 0); };
-  const maxPending = () => ($('camVideo').videoWidth * $('camVideo').videoHeight > 9e6 ? 2 : 3);
+  /* heavy: 압축하기 전의 큰 그림을 들고 있는 사진 수(합치는 중인 것 포함). 메모리 때문에 3까지만(합치는 동안은 2까지만. v20 에서 아이폰으로 써 본 만큼).
+     압축이 끝난 것은 작으므로 저장을 기다리는 것(pending)은 더 많아도 된다. */
+  const MAX_WAIT = 12, full = () => cam.heavy >= (cam.burst ? 2 : 3);
+  /* 이보다 잡티가 적으면 합쳐도 차이가 없어서 한 장만 찍는다(0~255 단계의 표준편차) */
+  const CLEAN = 1.6;
   let shotNo = 0;
   const stampName = (pre, ext, d) => {
     const p = n => String(n).padStart(2, '0');
@@ -1149,7 +1154,7 @@
     }
     $('camInfo').textContent = t;
     $('camShot').className = cam.count ? 'wait' : photo ? '' : busy ? 'rec on' : 'rec';
-    $('camShot').disabled = photo && !cam.count && (cam.grabbing || cam.pending >= maxPending());
+    $('camShot').disabled = photo && !cam.count && cam.pending >= MAX_WAIT;
     $('camTorch').hidden = !cam.canTorch;
     $('camTorch').classList.toggle('on', cam.torch);
     $('camTorch').textContent = cam.torch ? '손전등 켬' : '손전등';
@@ -1185,7 +1190,7 @@
       rows.push(seg('크기', [['big', '크게 · 1200만'], ['light', '가볍게 · 280만']], c.camSize || 'big', val => set('camSize', val, true)));
       rows.push(h('p', { class: 'hint', text: '"가볍게"는 화면이 부드럽고 파일이 작습니다. 글씨를 찍을 때는 "크게"를 권합니다.' }));
       rows.push(seg('찍는 방식', [['merge', '깨끗하게'], ['fast', '빠르게'], ...(canApple() ? [['apple', '아이폰식']] : [])], camHow(), val => set('camHow', val)));
-      rows.push(h('p', { class: 'hint', text: { merge: '소리 없이 6장을 찍어 한 장으로 합칩니다. 어두운 곳의 자글자글함이 줄어듭니다. 저장까지 몇 초 걸립니다.', fast: '소리 없이 가장 또렷한 한 장만 저장합니다.',
+      rows.push(h('p', { class: 'hint', text: { merge: '소리 없이 찍습니다. 어두워서 자글자글하면 6장을 한 장으로 합치고, 밝으면 가장 또렷한 한 장만 바로 저장합니다.', fast: '소리 없이 가장 또렷한 한 장만 저장합니다.',
         apple: '아이폰의 사진 처리를 씁니다. 화질은 가장 좋을 수 있지만 찰칵 소리가 날 수 있습니다. 조용한 곳에서 쓰기 전에 먼저 시험해 보세요.' }[camHow()] + (cam.last ? `\n방금 찍은 사진: ${cam.last}` : '') }));
       rows.push(seg('비율', [['4:3', '4:3'], ['16:9', '16:9'], ['1:1', '1:1']], c.camRatio || '4:3', val => set('camRatio', val)));
       rows.push(seg('색감', [['vivid', '기본 카메라처럼'], ['raw', '원본']], c.camLook || 'vivid', val => set('camLook', val)));
@@ -1263,7 +1268,7 @@
   }
   function stopCam() {
     cam.tok++;   // 여는 중이던 것이 있으면 무효로 한다
-    cancelCount(); stopView();
+    cancelCount(); stopView(); cam.again = [];
     if (cam.stream) { for (const t of cam.stream.getTracks()) t.stop(); cam.stream = null; }
     cam.torch = false;
     $('camVideo').srcObject = null;
@@ -1390,7 +1395,7 @@
     if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(f);
     setTimeout(f, 120);
   });
-  async function grabBest(v) {
+  async function grabBest(v, tries = 5) {
     const w = v.videoWidth, hh = v.videoHeight, cr = cropOf(w, hh), n = Math.min(512, cr.w, cr.h), st = cam.stream;
     const px = cr.sx + ((cr.w - n) >> 1), py = cr.sy + ((cr.h - n) >> 1);
     const probe = document.createElement('canvas'); probe.width = probe.height = n;
@@ -1398,7 +1403,7 @@
     const out = document.createElement('canvas'); out.width = cr.w; out.height = cr.h;
     const og = out.getContext('2d');
     let best = -1;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < tries; i++) {
       if (i) await nextFrame(v);
       if (cam.stream !== st || v.videoWidth !== w || v.videoHeight !== hh) break;
       pg.drawImage(v, px, py, n, n, 0, 0, n, n);     // 가운데를 실제 크기 그대로
@@ -1443,6 +1448,7 @@
         if (i) await nextFrame(v);
         if (cam.stream !== st || v.videoWidth !== w || v.videoHeight !== hh) break;
         if (await s.add(v)) n++;
+        if (cam.again.length && n >= 3) break;   // 벌써 다음 사진을 눌렀으면 모은 것까지만 합친다
       }
     } catch { /* 모은 것까지만 쓴다 */ }
     if (n) return s;
@@ -1469,50 +1475,105 @@
     } catch { return null; }
     finally { if (img) img.removeAttribute('src'); if (url) URL.revokeObjectURL(url); }
   }
-  async function shoot() {
-    const v = $('camVideo'), me = S, cv = $('camView');
-    if (!me || !cam.stream || !v.videoWidth || cam.grabbing || cam.pending >= maxPending()) return;
-    cam.grabbing = true; cam.pending++; camInfo();
-    cv.classList.add('blink'); setTimeout(() => cv.classList.remove('blink'), 90);
-    const d = new Date(), contrast = lookOn() ? LOOK.c : 1, bright = brightOf(), auto = !!camCfg().camAuto;
-    // 앞 사진을 아직 합치고 있으면 이번 것은 한 장으로 빨리 찍는다(연달아 찍을 때 기다리지 않게, 메모리도 아끼게)
-    const how = camHow() === 'merge' && (cam.pending > 1 || typeof Burst === 'undefined') ? 'fast' : camHow();
-    let c = null, many = null, apple = null; const t0 = performance.now();
+  /* 지금 화면의 잡티 크기. 잇따른 두 장면의 차이를 작은 칸으로 나눠 재고, 움직임·무늬가 적은 칸(아래쪽 20%)의 값을 쓴다. 모르면 null. */
+  async function noiseNow(v) {
+    const n = 128, w = v.videoWidth, hh = v.videoHeight, st = cam.stream;
+    if (w < n * 4 || hh < n * 4) return null;
+    const c = document.createElement('canvas'); c.width = c.height = n * 2;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const take = () => {
+      for (let q = 0; q < 4; q++) g.drawImage(v, Math.round(w * (q & 1 ? 0.7 : 0.3)) - n / 2, Math.round(hh * (q & 2 ? 0.7 : 0.3)) - n / 2, n, n, (q & 1) * n, (q >> 1) * n, n, n);
+      return g.getImageData(0, 0, n * 2, n * 2).data;
+    };
     try {
+      const a = take();
+      for (let t = 0; t < 3; t++) {
+        await nextFrame(v);
+        if (cam.stream !== st || v.videoWidth !== w) return null;
+        const b = take(), W = n * 2, out = []; let any = false;
+        for (let y = 0; y < W; y += 16) for (let x = 0; x < W; x += 16) {
+          let s1 = 0, s2 = 0, m = 0;
+          for (let yy = y; yy < y + 16; yy++) for (let p = (yy * W + x) * 4 + 1, e = p + 64; p < e; p += 4) { const d = a[p] - b[p]; s1 += d; s2 += d * d; m += a[p]; }
+          m /= 256; if (s2) any = true;
+          if (m > 14 && m < 240) out.push(Math.sqrt(Math.max(0, s2 / 256 - (s1 / 256) ** 2) / 2));
+        }
+        if (!any) continue;   // 아직 같은 장면이다
+        if (out.length < 12) return null;
+        return out.sort((p, q) => p - q)[Math.floor(out.length * 0.2)];
+      }
+      return null;
+    } catch { return null; }
+    finally { c.width = c.height = 0; }
+  }
+  /* 바빠서 바로 못 찍은 셔터(누른 때)를 자리가 나는 대로 하나씩 찍는다. 너무 늦으면(1.5초) 엉뚱한 장면이 되므로 버린다. */
+  function shootAgain(me) {
+    if (cam.grabbing || full()) return;
+    while (cam.again.length && performance.now() - cam.again[0] > 1500) cam.again.shift();
+    if (!cam.again.length) return;
+    cam.again.shift();
+    if (S === me && cam.mode === 'photo' && !$('cam').hidden) shoot(true);
+  }
+  /* more: 연달아 누른 것. 기다리지 않게 지금 장면을 바로 뜬다. */
+  async function shoot(more) {
+    const v = $('camVideo'), me = S, cv = $('camView');
+    if (!me || !cam.stream || !v.videoWidth || cam.pending >= MAX_WAIT) return;
+    if (cam.grabbing || full()) { if (cam.again.length < 6) cam.again.push(performance.now()); return; }
+    more = more === true || cam.heavy > 0; cam.grabbing = true; cam.pending++; cam.heavy++; camInfo();
+    cv.classList.add('blink'); setTimeout(() => cv.classList.remove('blink'), 90);
+    const d = new Date(), look = lookOn(), bright = brightOf(), auto = !!camCfg().camAuto;
+    // 앞 사진을 아직 합치고 있으면 이번 것은 한 장으로 빨리 찍는다
+    let how = camHow() === 'merge' && (more || typeof Burst === 'undefined') ? 'fast' : camHow();
+    let c = null, many = null, apple = null, nz = null; const t0 = performance.now();
+    try {
+      if (how === 'merge') { nz = await noiseNow(v); if (nz !== null && nz < CLEAN) how = 'fast'; }
       if (how === 'apple') { apple = await grabApple(); if (apple) c = apple.c; }
       else if (how === 'merge') { mark(true); many = cam.burst = await grabMany(v); if (!many) mark(false); else if (S !== me) many.hurry(); }
-      if (!c && !many) c = await grabBest(v);
+      if (!c && !many) c = await grabBest(v, more ? 1 : 5);
     } catch { /* 아래에서 실패로 센다 */ }
     cam.grabbing = false;
-    if (!c && !many) { mark(false); cam.pending--; cam.failed++; return camInfo(); }
-    camInfo();
-    cam.queue = cam.queue.then(async () => {
+    if (!c && !many) { mark(false); cam.pending--; cam.heavy--; cam.failed++; camInfo(); return shootAgain(me); }
+    camInfo(); setTimeout(() => shootAgain(me), 0);
+    // 큰 그림은 줄 서지 않고 바로 압축해서 메모리를 비운다. 저장(암호화)만 차례대로 한다.
+    const ready = (async () => {
+      let last = '';
       try {
         if (many) {
           c = await many.finish();
-          const n = many.info; mark(false); if (cam.burst === many) cam.burst = null;
+          const n = many.info;
           if (!c) throw new Error('그림을 만들지 못함');
-          cam.last = n.method === 'single' ? '한 장으로 저장' + (n.reason ? ` (${n.reason})` : '') : `${n.used}장을 합쳐서 저장`;
-        } else cam.last = apple ? '아이폰 사진 기능으로 저장' : how === 'apple' ? '아이폰 사진 기능이 안 돼서 한 장으로 저장' : '한 장으로 저장';
-        cam.last += ` · ${c.width}×${c.height} · ${((performance.now() - t0) / 1000).toFixed(1)}초`;
-        // 아이폰 사진 기능으로 찍은 것은 색이 이미 기본 카메라 색이라 대비는 넣지 않는다
-        // 자동 보정을 켰으면 그것이 대비까지 맞추므로 여기서 또 넣지 않는다
-        const fix = auto && typeof Editor !== 'undefined' && Editor.auto, k = apple || fix ? 1 : contrast, change = fix || k !== 1 || bright !== 1;
+          last = n.method === 'single' ? '한 장으로 저장' + (n.reason ? ` (${n.reason})` : '') : `${n.used}장을 합쳐서 저장`;
+        } else last = apple ? '아이폰 사진 기능으로 저장' : how === 'apple' ? '아이폰 사진 기능이 안 돼서 한 장으로 저장' : nz !== null ? '깨끗해서 한 장으로 저장' : '한 장으로 저장';
+        if (nz !== null) last += ` · 잡티 ${nz.toFixed(1)}`;
+        const w = c.width, hh = c.height;
+        // 아이폰 사진 기능으로 찍은 것은 색이 이미 기본 카메라 색이라 색감을 넣지 않는다
+        // 자동 보정을 켰으면 그것이 색감까지 맞추므로 여기서 또 넣지 않는다
+        const fix = auto && typeof Editor !== 'undefined' && Editor.auto, k = look && !apple && !fix, change = fix || k || bright !== 1;
         if (fix) await Editor.auto(c).catch(() => {});
-        if (k !== 1 || bright !== 1) applyLook(c, k, bright);
+        if (k || bright !== 1) applyLook(c, k ? LOOK.c : 1, bright);
         const blob = apple && apple.blob && !change ? apple.blob : await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
-        const th = await shrink(c, c.width, c.height);
-        const meta = { kind: 'image', name: stampName('IMG', 'jpg', d), type: 'image/jpeg', added: d.getTime(), folder: view.folder || '', w: c.width, h: c.height };
-        c.width = c.height = 0;
         if (!blob) throw new Error('그림을 만들지 못함');
-        const id = await Store.addFile(me.key, blob, meta, th, () => {}, () => false);   // 잠겨도 이미 찍은 것은 끝까지 저장한다
-        me.items.unshift({ id, ...meta, size: blob.size, chunks: Math.ceil(blob.size / Store.CHUNK) });
-        keepThumb(me, id, th);
+        const th = await shrink(c, w, hh);
+        cam.last = last + ` · ${w}×${hh} · ${((performance.now() - t0) / 1000).toFixed(1)}초`;
+        return { blob, th, w, h: hh };
+      } finally {
+        if (c) c.width = c.height = 0;
+        if (many) { mark(false); if (cam.burst === many) cam.burst = null; }
+        cam.heavy--; camInfo(); shootAgain(me);
+      }
+    })();
+    ready.catch(() => {});   // 실패는 아래 차례에서 센다
+    cam.queue = cam.queue.then(async () => {
+      try {
+        const r = await ready;
+        const meta = { kind: 'image', name: stampName('IMG', 'jpg', d), type: 'image/jpeg', added: d.getTime(), folder: view.folder || '', w: r.w, h: r.h };
+        const id = await Store.addFile(me.key, r.blob, meta, r.th, () => {}, () => false);   // 잠겨도 이미 찍은 것은 끝까지 저장한다
+        me.items.unshift({ id, ...meta, size: r.blob.size, chunks: Math.ceil(r.blob.size / Store.CHUNK) });
+        keepThumb(me, id, r.th);
         cam.saved++;
         if (S === me && $('cam').hidden) render();
         else if (S === me) setCamLast(id);
       } catch (e) { if (e.name !== 'AbortError') cam.failed++; }
-      finally { if (c) c.width = c.height = 0; cam.pending--; camInfo(); if (S !== me) lateSaved(); }
+      finally { cam.pending--; camInfo(); if (S !== me) lateSaved(); }
     });
   }
   /* 잠긴 뒤에 저장이 끝난 것이 있으면: 다시 열려 있으면 목록을 새로 읽고, 잠겨 있으면 미뤄 둔 새 판을 적용한다. */
