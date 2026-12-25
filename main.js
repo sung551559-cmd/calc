@@ -1403,7 +1403,7 @@
     if (pip && $('stage').contains(pip.el)) {   // 다른 것을 크게 보면 숏폼 창은 닫는다
       const p = pip; pip = null;
       if (p.on) exitPip(p.el);
-      URL.revokeObjectURL(p.url);
+      dropPip(p);
     }
     if (!V) return;
     const v = $('stage').querySelector('video');
@@ -1420,9 +1420,11 @@
   }
 
   /* ================= 숏폼(작은 창) =================
-     영상 하나를 통째로 풀어서(서비스워커·열쇠 없이도 나오게) 아이폰의 작은 창(PiP)으로 띄운다.
-     앱을 나가면 보관함은 평소처럼 잠기고, 작은 창의 영상 하나만 남는다. 작은 창을 닫으면 그 영상도 지운다. */
-  let pip = null;   // { el, url, id, on }
+     영상은 통째로 풀어서(서비스워커·열쇠 없이도 나오게), 사진·GIF는 캔버스에 그려 "그 사진만 나오는 영상"으로 만들어
+     아이폰의 작은 창(PiP)으로 띄운다. 앱을 나가면 보관함은 평소처럼 잠기고, 작은 창의 것 하나만 남는다.
+     작은 창을 닫으면 그것도 지운다.
+     아이폰은 단추를 누른 "바로 그 순간"에만 작은 창을 허락하므로, 준비를 다 끝낸 뒤 확인 단추의 누름 안에서 곧바로 연다. */
+  let pip = null;   // { el, url, id, on, stop }
   const PIP_MAX = 700 * 1048576;
   const canPip = () => !!(document.pictureInPictureEnabled || HTMLVideoElement.prototype.webkitSupportsPresentationMode);
   function exitPip(v) {
@@ -1431,36 +1433,87 @@
       else if (v.webkitSetPresentationMode && v.webkitPresentationMode === 'picture-in-picture') v.webkitSetPresentationMode('inline');
     } catch { /* 이미 닫힘 */ }
   }
+  function dropPip(p) {   // 작은 창에 쓰던 것을 모두 지운다
+    try { if (p.stop) p.stop(); } catch { /* 없어도 된다 */ }
+    if (p.url) URL.revokeObjectURL(p.url);
+    const v = p.el; v.pause(); v.srcObject = null; v.removeAttribute('src'); v.load();
+  }
   function pipLeft(v) {
     if (!pip || pip.el !== v || !pip.on) return;
     pip.on = false;
-    if ($('viewer').hidden) {   // 크게 보기가 닫혀 있으면(또는 잠겼으면) 영상을 지운다
+    if ($('viewer').hidden) {   // 크게 보기가 닫혀 있으면(또는 잠겼으면) 지운다
       const p = pip; pip = null;
-      v.pause(); v.removeAttribute('src'); v.load();
+      dropPip(p);
       if ($('stage').contains(v)) $('stage').replaceChildren();
-      URL.revokeObjectURL(p.url);
       if (reloadWhenLocked && !S) { reloadWhenLocked = false; location.reload(); }   // 작은 창 때문에 미뤄 둔 새 판 적용
     }
   }
-  async function startPip(v) {
+  function watchPip(v) {
+    v.addEventListener('enterpictureinpicture', () => { if (pip && pip.el === v) pip.on = true; });
+    v.addEventListener('leavepictureinpicture', () => pipLeft(v));
+    v.addEventListener('webkitpresentationmodechanged', () => {
+      if (!pip || pip.el !== v) return;
+      if (v.webkitPresentationMode === 'picture-in-picture') pip.on = true; else pipLeft(v);
+    });
+  }
+  let pipErr = null;
+  function pipFailed(why) {
+    if (pipErr) return;
+    pipErr = why;
+    setTimeout(() => {
+      const w = pipErr; pipErr = null;
+      dlg({
+        title: '작은 창으로 볼 수 없습니다', cancel: null,
+        text: '아이폰이 작은 창을 허락하지 않았습니다.\n\n다른 방법: 영상이면 재생한 뒤 전체 화면으로 키우고, 왼쪽 위 작은 창 단추를 눌러 보세요.\n\n(원인 기록: ' + w + ')'
+      });
+    }, 50);
+  }
+  /* 반드시 단추를 누른 그 처리 안에서(기다림 없이) 불러야 한다 */
+  function openPipNow(v) {
+    try { const pr = v.play(); if (pr && pr.catch) pr.catch(() => {}); } catch { /* 없어도 된다 */ }
     try {
-      v.play().catch(() => {});
-      if (v.requestPictureInPicture && document.pictureInPictureEnabled) await v.requestPictureInPicture();
-      else if (v.webkitSetPresentationMode) v.webkitSetPresentationMode('picture-in-picture');
-      else throw new Error('없음');
-    } catch {
-      await dlg({ title: '작은 창으로 볼 수 없습니다', text: '이 기기에서는 작은 창 보기가 안 됩니다. 영상은 여기서 그대로 볼 수 있습니다.', cancel: null });
-    }
+      if (v.webkitSupportsPresentationMode && v.webkitSupportsPresentationMode('picture-in-picture')) {
+        v.webkitSetPresentationMode('picture-in-picture');   // 아이폰 사파리 고유 방식(기다림 없이 바로)
+      } else if (v.requestPictureInPicture && document.pictureInPictureEnabled) {
+        v.requestPictureInPicture().catch(e => pipFailed((e && e.name) + ' ' + ((e && e.message) || '')));
+        return;
+      } else return pipFailed('이 기기에 작은 창 기능 없음');
+    } catch (e) { return pipFailed((e && e.name) + ' ' + ((e && e.message) || '')); }
+    setTimeout(() => {   // 아무 반응이 없으면 알려 준다
+      if (pip && pip.el === v && !pip.on && v.webkitPresentationMode !== 'picture-in-picture' && document.pictureInPictureElement !== v) {
+        if (v.requestPictureInPicture && document.pictureInPictureEnabled) pipFailed('webkit 방식 반응 없음, 표준 방식은 누름 직후에만 가능');
+        else pipFailed('webkit 방식 반응 없음');
+      }
+    }, 1500);
+  }
+  const waitMeta = v => new Promise(r => { if (v.readyState >= 1) return r(); v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 6000); });
+  /* 사진·GIF: 캔버스에 그리고 그 캔버스를 영상처럼 내보낸다. GIF는 계속 다시 그려서 움직이게 한다. */
+  async function photoAsVideo(blob, isAnim) {
+    const url = URL.createObjectURL(blob), img = new Image();
+    img.src = url; await img.decode();
+    const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.max(2, Math.round(img.naturalWidth * k) & ~1); c.height = Math.max(2, Math.round(img.naturalHeight * k) & ~1);
+    const g = c.getContext('2d');
+    const draw = () => { try { g.drawImage(img, 0, 0, c.width, c.height); } catch { /* 다음에 */ } };
+    draw();
+    if (!c.captureStream) { URL.revokeObjectURL(url); throw new Error('captureStream 없음'); }
+    const st = c.captureStream(isAnim ? 15 : 2);
+    const timer = setInterval(draw, isAnim ? 66 : 500);   // 정지 사진도 가끔 다시 그려야 영상이 멈추지 않는다
+    const v = h('video', { playsinline: '', muted: '', autoplay: '' });
+    v.muted = true; v.srcObject = st;
+    const stop = () => { clearInterval(timer); for (const t of st.getTracks()) t.stop(); img.removeAttribute('src'); c.width = c.height = 0; };
+    return { v, url, stop };
   }
   $('vPip').onclick = async () => {
     if (!V || !S || job) return;
     const me = S, v0 = V, it = V.list[V.i];
-    if (it.kind !== 'video') return;
-    if (pip && $('stage').contains(pip.el)) {   // 이미 풀어 둔 영상이면 다시 풀지 않는다
+    if (it.kind !== 'video' && it.kind !== 'image') return;
+    if (pip && $('stage').contains(pip.el)) {   // 이미 준비해 둔 것이면 바로 연다(이 누름 안에서)
       if (pip.on) return toast('이미 작은 창으로 보고 있습니다');
-      return startPip(pip.el);
+      return openPipNow(pip.el);
     }
-    if (it.size > PIP_MAX) return dlg({ title: '영상이 너무 큽니다', text: `숏폼(작은 창)은 ${sizeText(PIP_MAX)}까지 됩니다. 이 영상은 ${sizeText(it.size)}입니다.`, cancel: null });
+    if (it.size > PIP_MAX) return dlg({ title: '너무 큽니다', text: `숏폼(작은 창)은 ${sizeText(PIP_MAX)}까지 됩니다. 이것은 ${sizeText(it.size)}입니다.`, cancel: null });
     const old = $('stage').querySelector('video'), at = old ? old.currentTime : 0;
     if (old) old.pause();
     const blob = await withJob(j => {
@@ -1469,25 +1522,25 @@
     });
     if (!blob || S !== me || V !== v0 || v0.list[v0.i] !== it) return;
     freeView();
-    const url = URL.createObjectURL(blob), v = h('video', { controls: '', playsinline: '' });
-    v.addEventListener('enterpictureinpicture', () => { if (pip && pip.el === v) pip.on = true; });
-    v.addEventListener('leavepictureinpicture', () => pipLeft(v));
-    v.addEventListener('webkitpresentationmodechanged', () => {
-      if (!pip || pip.el !== v) return;
-      if (v.webkitPresentationMode === 'picture-in-picture') pip.on = true; else pipLeft(v);
-    });
-    pip = { el: v, url, id: it.id, on: false };
-    $('stage').replaceChildren(v); v.src = url;
-    await new Promise(r => { if (v.readyState >= 1) return r(); v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 6000); });
-    try { if (at) v.currentTime = at; } catch { /* 처음부터 */ }
+    let v, url = null, stop = null;
+    if (it.kind === 'video') {
+      url = URL.createObjectURL(blob); v = h('video', { controls: '', playsinline: '' });
+      v.src = url;
+    } else {
+      try { ({ v, url, stop } = await photoAsVideo(blob, isGif(it))); }
+      catch (e) { showItem(); return dlg({ title: '숏폼을 만들 수 없습니다', text: '이 기기에서는 사진을 작은 창용으로 바꿀 수 없습니다.\n(원인 기록: ' + ((e && e.message) || e) + ')', cancel: null }); }
+    }
+    watchPip(v);
+    pip = { el: v, url, id: it.id, on: false, stop };
+    $('stage').replaceChildren(v);
+    try { v.play().catch(() => {}); } catch { /* 없어도 된다 */ }
+    await waitMeta(v);
+    try { if (at && it.kind === 'video') v.currentTime = at; } catch { /* 처음부터 */ }
     if (S !== me || !pip || pip.el !== v) return;   // 기다리는 사이에 잠겼으면 계산기 위에 창을 띄우지 않는다
-    // 작은 창은 단추를 누른 그 순간에만 열 수 있어서, 다 푼 다음 한 번 더 누르게 한다
-    const go = await dlg({
-      title: '숏폼 준비 완료', ok: '작은 창으로 보기',
-      text: '작은 창은 화면 구석으로 밀거나 크기를 바꿀 수 있고, 앱을 나가도 계속 나옵니다.\n\n보관함은 평소처럼 바로 잠기고, 이 영상 하나만 작은 창에 남습니다. 작은 창을 닫으면 이 영상도 지워집니다.'
+    await dlg({
+      title: '숏폼 준비 완료', ok: '작은 창으로 보기', onOk: () => { if (pip && pip.el === v) openPipNow(v); },
+      text: '작은 창은 화면 구석으로 밀거나 크기를 바꿀 수 있고, 앱을 나가도 계속 보입니다.\n\n보관함은 평소처럼 바로 잠기고, 이것 하나만 작은 창에 남습니다. 작은 창을 닫으면 이것도 지워집니다.'
     });
-    if (!go || pip === null || pip.el !== v) return;
-    await startPip(v);
   };
   function fitImage() {
     const img = $('stage').querySelector('img');
@@ -1506,7 +1559,7 @@
     freeView(); v.z = 1;
     const st = $('stage');
     $('vTitle').textContent = titleOf(v, it);
-    $('vPip').hidden = !(it.kind === 'video' && canPip());
+    $('vPip').hidden = !((it.kind === 'video' || it.kind === 'image') && canPip());
     $('vMemo').textContent = it.kind === 'note' ? '' : (it.memo || '');
     const info = t => { const p = h('p', { class: 'info', text: t }); st.replaceChildren(p); return p; };
     const whole = async label => {
@@ -1754,7 +1807,8 @@
   }
   let dlgRes = null;
   function closeDlg(v) { $('dlg').hidden = true; $('dlg').replaceChildren(); const r = dlgRes; dlgRes = null; if (r) r(v); }
-  function dlg({ title = '', text = '', fields = [], ok = '확인', cancel = '취소', pick = [] }) {
+  // onOk: 확인을 누른 그 처리 안에서 바로 실행할 일(작은 창 열기처럼 "누른 순간"에만 되는 것)
+  function dlg({ title = '', text = '', fields = [], ok = '확인', cancel = '취소', pick = [], onOk = null }) {
     closeDlg(null);
     return new Promise(res => {
       dlgRes = res;
@@ -1771,7 +1825,7 @@
       if (cancel) row.append(h('button', { type: 'button', class: 'ghost', text: cancel, onclick: () => closeDlg(null) }));
       row.append(h('button', {
         type: 'button', class: 'main', text: ok,
-        onclick: () => { const o = {}; for (const k in inputs) o[k] = inputs[k].value; closeDlg(fields.length ? o : true); }
+        onclick: () => { const o = {}; for (const k in inputs) o[k] = inputs[k].value; if (onOk) onOk(); closeDlg(fields.length ? o : true); }
       }));
       p.append(row);
       $('dlg').replaceChildren(p); $('dlg').hidden = false;
