@@ -35,7 +35,21 @@ const Store = (() => {
     }
     return dbp;
   }
-  async function tx(stores, mode, fn) {
+  /* 아이폰은 저장소 연결을 가끔 끊는다("Connection to Indexed Database server lost").
+     그때는 새로 연결해서 다시 한다. 같은 칸에 같은 값을 쓰는 일이라 두 번 해도 괜찮다. 공간 부족은 다시 하지 않는다. */
+  const retry = async work => {
+    for (let k = 0; ; k++) {
+      try { return await work(); }
+      catch (e) {
+        if (k >= 2 || ['QuotaExceededError', 'MissingPart', 'DataError', 'DataCloneError'].includes(e && e.name)) throw e;
+        const old = dbp; dbp = null;
+        if (old) old.then(db => db.close()).catch(() => {});
+        await new Promise(r => setTimeout(r, 200 * (k + 1)));
+      }
+    }
+  };
+  const tx = (stores, mode, fn) => retry(() => tx1(stores, mode, fn));
+  async function tx1(stores, mode, fn) {
     const db = await open();
     return new Promise((ok, no) => {
       const t = db.transaction(stores, mode);
@@ -135,10 +149,17 @@ const Store = (() => {
     const buf = await get('items', id);
     return buf ? JSON.parse(td.decode(await dec(key, buf, id + ':meta'))) : null;
   }
+  /* 열쇠가 안 맞는 것(다른 보관함 것)만 조용히 건너뛴다. 저장소를 읽다 난 오류는 out.unread 로 세어 화면에 알린다.
+     예전에는 오류까지 조용히 건너뛰어서, 사진이 있는데도 안 보일 수 있었다. */
   async function list(key) {
-    const out = [];
+    const out = []; out.unread = 0;
     for (const id of await keys('items')) {
-      try { out.push({ id, ...(await getMeta(key, id)) }); } catch { /* 이 앨범 것이 아님 */ }
+      let buf;
+      try { buf = await get('items', id); }
+      catch { try { buf = await get('items', id); } catch { out.unread++; continue; } }
+      if (!buf) continue;
+      try { out.push({ id, ...JSON.parse(td.decode(await dec(key, buf, id + ':meta'))) }); }
+      catch (e) { if (e.name !== 'OperationError') out.unread++; }
     }
     return out;
   }
@@ -147,31 +168,83 @@ const Store = (() => {
     const buf = await get('thumbs', id);
     return buf ? dec(key, buf, id + ':thumb') : null;
   }
+  const writing = new Set();   // 지금 쓰고 있는 항목. 청소(sweep)가 건드리지 않고, 새 판 새로고침도 미룬다.
+  const oops = (name, msg) => Object.assign(new Error(msg), { name });
+  /* 목록에 올리는 마지막 단계. 조각이 n개 다 저장됐는지 저장소에서 직접 세어 보고, 맞을 때만 올린다(한 번에). */
+  async function commitItem(key, id, meta, n, thumb) {
+    const m = await enc(key, te.encode(JSON.stringify(meta)), id + ':meta');
+    const th = thumb ? await enc(key, thumb, id + ':thumb') : null;
+    return retry(async () => { const db = await open(); return new Promise((ok, no) => {
+      const t = db.transaction(['items', 'thumbs', 'chunks'], 'readwrite', { durability: 'strict' });   // 바로 뒤에 앱이 꺼져도 남게
+      let short = false;
+      const c = t.objectStore('chunks').count(chunkRange(id));
+      c.onsuccess = () => {
+        if (c.result !== n) { short = true; t.abort(); return; }
+        if (th) t.objectStore('thumbs').put(th, id);
+        t.objectStore('items').put(m, id);
+      };
+      t.oncomplete = () => ok();
+      t.onabort = () => no(short ? oops('MissingPart', '저장된 조각이 모자람') : t.error || new Error('저장이 중단되었습니다'));
+    }); });
+  }
   /* 조각을 모두 쓴 다음에만 목록에 올린다. 중간에 끊기면 반쪽짜리가 보이지 않는다. */
   async function addFile(key, blob, meta, thumb, onProgress, stopped) {
+    if (!blob.size) throw oops('EmptyFile', '내용이 비어 있음');
     const id = newId();
     const n = Math.ceil(blob.size / CHUNK);
+    writing.add(id);
     try {
       for (let i = 0; i < n; i++) {
         if (stopped()) throw new DOMException('중단', 'AbortError');
         const part = await blob.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer();
+        if (part.byteLength !== Math.min(CHUNK, blob.size - i * CHUNK)) throw oops('ShortRead', '내용을 끝까지 읽지 못함');
         await put('chunks', [id, i], await enc(key, part, id + ':' + i));
         onProgress((i + 1) / n);
       }
       if (stopped()) throw new DOMException('중단', 'AbortError');
-      if (thumb) await putThumb(key, id, thumb);
-      await putMeta(key, id, { ...meta, size: blob.size, chunks: n });
+      await commitItem(key, id, { ...meta, size: blob.size, chunks: n }, n, thumb);
       return id;
     } catch (e) {
       await removeItem(id).catch(() => {});
       throw e;
-    }
+    } finally { writing.delete(id); }
   }
+  const countChunks = id => tx(['chunks'], 'readonly', t => t.objectStore('chunks').count(chunkRange(id)));
+  /* 이름·크기가 같은 저장본이 정말 같은 파일인지: 조각 수가 맞고 첫 조각·끝 조각의 내용이 같아야 한다. 저장본이 깨졌으면 false. */
+  async function sameAs(key, it, file) {
+    try {
+      if (!it.chunks || it.size !== file.size || await countChunks(it.id) !== it.chunks) return false;
+      for (const i of new Set([0, it.chunks - 1])) {
+        const a = await getChunk(key, it.id, i), b = new Uint8Array(await file.slice(i * CHUNK, (i + 1) * CHUNK).arrayBuffer());
+        if (a.length !== b.length) return false;
+        for (let k = 0; k < a.length; k++) if (a[k] !== b[k]) return false;
+      }
+      return true;
+    } catch { return false; }
+  }
+  /* 저장된 것을 끝까지 실제로 풀어 본다. 조각이 없거나 깨졌으면 오류가 난다. */
+  async function verify(key, it, stopped = () => false) {
+    let size = 0;
+    for (let i = 0; i < (it.chunks || 0); i++) {
+      if (stopped()) throw new DOMException('중단', 'AbortError');
+      size += (await getChunk(key, it.id, i)).length;
+    }
+    if (size !== (it.size || 0)) throw oops('MissingPart', '크기가 맞지 않음');
+  }
+  /* 가져오기 기록: 앱이 꺼져도 무엇이 안 들어갔는지 알 수 있게 암호화해서 둔다. 다른 보관함의 기록이면 null. */
+  const putRun = async (key, run) => put('kv', 'run', await enc(key, te.encode(JSON.stringify(run)), 'run'));
+  async function getRun(key) {
+    const buf = await get('kv', 'run');
+    if (!buf) return null;
+    try { return JSON.parse(td.decode(await dec(key, buf, 'run'))); } catch { return null; }
+  }
+  const clearRun = () => tx(['kv'], 'readwrite', t => { t.objectStore('kv').delete('run'); });
   /* 녹화처럼 조금씩 들어오는 것을 받는 대로 저장한다. 1MB가 찰 때마다 목록 정보도 고쳐 써서,
      중간에 끊겨도 그때까지 찍힌 부분은 남는다. */
   function writer(key, thumb) {
     const id = newId();
     let buf = new Uint8Array(0), n = 0, size = 0, thumbDone = !thumb;
+    writing.add(id);
     const flushThumb = async () => { if (!thumbDone) { thumbDone = true; await putThumb(key, id, thumb); } };
     const putPart = async part => { await put('chunks', [id, n], await enc(key, part, id + ':' + n)); n++; size += part.length; };
     return {
@@ -184,11 +257,13 @@ const Store = (() => {
         if (wrote) { await flushThumb(); await putMeta(key, id, { ...meta, size, chunks: n, partial: true }); }
       },
       async finish(meta) {
-        if (buf.length) { await putPart(buf); buf = new Uint8Array(0); }
-        if (size) { await flushThumb(); await putMeta(key, id, { ...meta, size, chunks: n }); }
-        return { id, size, chunks: n };
+        try {
+          if (buf.length) { await putPart(buf); buf = new Uint8Array(0); }
+          if (size) { await flushThumb(); await commitItem(key, id, { ...meta, size, chunks: n }, n, null); }
+          return { id, size, chunks: n };
+        } finally { writing.delete(id); }
       },
-      abort: () => removeItem(id)
+      abort: () => { writing.delete(id); return removeItem(id); }
     };
   }
   async function getChunk(key, id, i) {
@@ -205,14 +280,24 @@ const Store = (() => {
     }
     return new Blob(parts, { type: meta.type });
   }
-  /* 가져오다 끊겨 주인 없이 남은 조각을 치운다. */
+  /* 가져오다 끊겨 주인 없이 남은 조각을 치운다. 확인과 지우기를 한 번에(한 트랜잭션) 해서,
+     그 사이에 저장이 끝난 사진을 잘못 지우지 않는다. 지금 쓰고 있는 것은 건드리지 않는다. */
   async function sweep() {
-    const have = new Set(await keys('items'));
-    const lost = new Set();
-    for (const k of await keys('chunks')) if (!have.has(k[0])) lost.add(k[0]);
-    for (const id of await keys('thumbs')) if (!have.has(id)) lost.add(id);
-    for (const id of lost) await removeItem(id);
-    return lost.size;
+    const db = await open();
+    return new Promise((ok, no) => {
+      const t = db.transaction(['items', 'thumbs', 'chunks'], 'readwrite');
+      const I = t.objectStore('items'), T = t.objectStore('thumbs'), C = t.objectStore('chunks'), lost = new Set();
+      I.getAllKeys().onsuccess = a => {
+        const have = new Set(a.target.result), gone = id => !have.has(id) && !writing.has(id);
+        T.getAllKeys().onsuccess = b => { for (const id of b.target.result) if (gone(id)) { lost.add(id); T.delete(id); } };
+        C.getAllKeys().onsuccess = c => {
+          const ids = new Set(c.target.result.map(k => k[0]));
+          for (const id of ids) if (gone(id)) { lost.add(id); C.delete(chunkRange(id)); }
+        };
+      };
+      t.oncomplete = () => ok(lost.size);
+      t.onabort = () => no(t.error || new Error('정리가 중단되었습니다'));
+    });
   }
 
   /* ---------- 백업 (암호화된 그대로 꺼내고 넣는다) ---------- */
@@ -237,6 +322,7 @@ const Store = (() => {
     }));
     const out = [new Blob([MAGIC, u32(hj.length), hj])];
     let count = 0;
+    const missing = new Set();   // 조각이 빠진 항목. 이것 때문에 백업 전체가 실패하지 않게 건너뛰고 알린다.
     const add = (info, data) => {
       const j = te.encode(JSON.stringify(info));
       out.push(new Blob([u32(j.length), j, u32(data.byteLength), data]));
@@ -246,19 +332,18 @@ const Store = (() => {
       if (stopped()) throw new DOMException('중단', 'AbortError');
       const r = plan[p];
       if (r.meta) {
-        add({ s: 'items', k: r.id, n: r.n }, await get('items', r.id));
-        const th = await get('thumbs', r.id);
-        if (th) add({ s: 'thumbs', k: r.id }, th);
+        const m = await get('items', r.id), th = await get('thumbs', r.id);
+        if (m) add({ s: 'items', k: r.id, n: r.n }, m); else missing.add(r.id);
+        if (m && th) add({ s: 'thumbs', k: r.id }, th);
       } else {
         const c = await get('chunks', [r.id, r.i]);
-        if (!c) throw new Error('조각이 없습니다');
-        add({ s: 'chunks', k: [r.id, r.i] }, c);
+        if (c) add({ s: 'chunks', k: [r.id, r.i] }, c); else missing.add(r.id);
       }
       onProgress((p + 1) / plan.length);
     }
     const end = te.encode(JSON.stringify({ end: count }));
     out.push(new Blob([u32(end.length), end, u32(0)]));
-    return new Blob(out, { type: 'application/octet-stream' });
+    return { blob: new Blob(out, { type: 'application/octet-stream' }), missing: [...missing] };
   }
   async function readBackupHeader(file) {
     const bytes = async (a, n) => {
@@ -284,9 +369,12 @@ const Store = (() => {
     for (const h of heads) {
       if (h.header.id !== (cur || heads[0].header).id) throw new Error('다른 앨범의 백업 파일이 섞여 있습니다');
     }
+    // 목록 정보(items)는 조각이 다 모인 것을 확인한 뒤 맨 나중에 쓴다. 도중에 꺼져도 반쪽짜리가 목록에 남지 않는다.
+    // 이미 있는 사진이라도 빠진 조각이 있으면 백업에서 채워 넣는다(fixed).
     const existing = new Set(await keys('items'));
+    const haveChunk = new Set((await keys('chunks')).map(k => k[0] + ':' + k[1])), haveThumb = new Set(await keys('thumbs'));
     const total = files.reduce((a, f) => a + f.size, 0);
-    const want = new Map(), touched = new Set();
+    const want = new Map(), metas = new Map(), touched = new Set(), filled = new Set();
     let done = 0;
     try {
       for (let x = 0; x < files.length; x++) {
@@ -300,11 +388,12 @@ const Store = (() => {
           if ('end' in info) { ended = info.end === count; break; }
           if (!['items', 'thumbs', 'chunks'].includes(info.s)) throw new Error('백업 파일이 손상되었습니다');
           const id = info.s === 'chunks' ? info.k[0] : info.k;
-          if (info.s === 'items') want.set(id, info.n);
-          if (!existing.has(id)) {
-            touched.add(id);
-            await put(info.s, info.k, (await bytes(at + 8 + jl, dl)).buffer);
-          }
+          const old = existing.has(id), data = async () => (await bytes(at + 8 + jl, dl)).buffer;
+          writing.add(id);
+          if (!old) touched.add(id);
+          if (info.s === 'items') { want.set(id, info.n); if (!old) metas.set(id, await data()); }
+          else if (info.s === 'thumbs') { if (!haveThumb.has(id)) await put('thumbs', id, await data()); }
+          else if (!haveChunk.has(info.k[0] + ':' + info.k[1])) { await put('chunks', info.k, await data()); if (old) filled.add(id); }
           at += 8 + jl + dl; count++;
           onProgress((done + at) / total);
         }
@@ -313,20 +402,24 @@ const Store = (() => {
       }
     } catch (e) {
       for (const id of touched) await removeItem(id).catch(() => {});
+      writing.clear();
       throw e;
     }
-    let ok = 0, bad = 0;
-    for (const id of touched) {
-      const n = (await keys('chunks', chunkRange(id))).length;
-      if (want.has(id) && want.get(id) === n) ok++;
-      else { await removeItem(id); bad++; }
-    }
-    if (!cur) await put('kv', 'header', heads[0].header);
-    return { ok, bad };
+    let ok = 0, bad = 0, fixed = 0;
+    try {
+      for (const id of touched) {
+        if (metas.has(id) && want.get(id) === await countChunks(id)) { await put('items', id, metas.get(id)); ok++; }
+        else { await removeItem(id); bad++; }
+      }
+      for (const id of filled) if (want.get(id) === await countChunks(id)) fixed++;
+      if (!cur) await put('kv', 'header', heads[0].header);
+    } finally { writing.clear(); }
+    return { ok, bad, fixed };
   }
 
   return {
     CHUNK, MIN_PASS, header, create, unlock, changePass, setDecoy, list, putMeta, getMeta, putThumb, getThumb,
-    addFile, writer, getChunk, readBlob, removeItem, sweep, planBackup, makeBackup, restore, newId, get, keys
+    addFile, writer, getChunk, readBlob, removeItem, sweep, planBackup, makeBackup, restore, newId, get, keys,
+    sameAs, verify, countChunks, putRun, getRun, clearRun, busy: () => writing.size > 0
   };
 })();

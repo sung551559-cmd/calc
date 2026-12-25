@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v16';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v17';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -136,12 +136,14 @@
     if (unlocking) return;
     unlocking = true;
     try { const s = await Store.unlock(code); if (s && !S) await enter(s); }
-    catch { /* 틀리면 그냥 계산기로 남는다 */ }
+    catch { if (S && $('album').hidden) S = null; /* 틀리거나 저장소를 못 읽으면 계산기로 남는다. 다시 누르면 다시 해 본다 */ }
     finally { unlocking = false; }
   }
   async function enter(s) {
     const me = S = { key: s.key, real: s.real, items: [], cfg: { kind: 'cfg' }, cfgId: null, urls: new Map() };
     lastTouch = Date.now();
+    // 잠그기 전에 하던 가져오기가 마무리(지금 파일 저장·기록)될 틈을 준다. 길어도 5초.
+    if (importing) await Promise.race([importing.catch(() => {}), new Promise(r => setTimeout(r, 5000))]);
     await Store.sweep().catch(() => {});
     await reload(me);
     if (S !== me) return;
@@ -151,31 +153,17 @@
     resetCalc(); show('album'); render();
     if (fixed) toast(`${fixed}개를 사진·영상으로 바로잡았습니다`);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    // 지난번 가져오기가 끊겼으면 알려 준다: 잠겨서 멈춘 경우(lastImport) 또는 앱이 강제로 다시 시작된 경우(sessionStorage)
-    let li = lastImport && { ...lastImport, name: lastImport.cur && lastImport.cur.name, size: lastImport.cur && lastImport.cur.size };
-    let why = '보관함이 잠겨서 멈췄습니다(화면이 꺼졌거나 다른 앱으로 나감)', crashed = false;
-    if (!li) {
-      try { const m = JSON.parse(sessionStorage.getItem('c1') || 'null'); if (m) li = { total: m.t, done: m.d, name: m.n, size: m.s }; } catch { /* 없음 */ }
-      why = '앱이 저절로 다시 시작되어 끊겼습니다(아이폰이 메모리가 모자라 앱을 다시 켠 경우)';
-      crashed = true;
-    }
-    lastImport = null;
-    try { sessionStorage.removeItem('c1'); } catch { /* 없어도 된다 */ }
-    if (li && li.done < li.total) {
-      let fileLine = '';
-      if (crashed && li.name != null) {
-        // 앱을 죽게 만든 파일은 다음 가져오기에서 건너뛰도록 (암호화된 설정에) 적어 둔다
-        const key = fileKey(li.name, li.size);
-        me.cfg.badFiles = [...new Set([...(me.cfg.badFiles || []), key])].slice(-200);
-        saveCfg(me).catch(() => {});
-        fileLine = `\n\n끊길 때 넣던 파일: ${li.name || '(이름 없음)'} (${sizeText(li.size || 0)})\n→ 이 파일 때문에 앱이 멈춘 것일 수 있어서, 다음 가져오기에서는 건너뜁니다.`;
-      } else if (li.name != null) {
-        fileLine = `\n\n멈출 때 넣던 파일: ${li.name || '(이름 없음)'} (${sizeText(li.size || 0)})`;
-      }
-      await dlg({
-        title: '가져오기가 중간에 끊겼습니다', cancel: null,
-        text: `${li.total}개 중 ${li.done + 1}번째를 넣다가 ${why}.${fileLine}\n\n"사진첩에서 가져오기"로 같은 것을 다시 고르면, 이미 들어간 것은 건너뛰고 나머지만 넣습니다. 넣는 동안에는 화면을 켜 둔 채 기다려 주세요.`
-      });
+    if (me.unread) await dlg({
+      title: `${me.unread}개를 읽지 못했습니다`, cancel: null,
+      text: '지워진 것이 아니라, 아이폰 저장소가 지금 읽히지 않는 것일 수 있습니다. 앱을 완전히 닫았다 다시 열어 주세요. 그 전에는 새로 넣거나 지우지 않는 것이 좋습니다.'
+    });
+    if (S !== me) return;
+    const run = await Store.getRun(me.key).catch(() => null);
+    if (S !== me) return;
+    if (run) await importReport(me, run);   // 지난번 가져오기 결과를 아직 못 보여 줬으면 지금 보여 준다
+    if (dropped && S === me) {
+      const n = dropped; dropped = 0;
+      await dlg({ title: '아까 고른 것은 안 들어갔습니다', text: `고르는 사이에 보관함이 잠겨서 ${n}개를 하나도 넣지 못했습니다. 다시 골라 주세요.`, cancel: null });
     }
   }
   async function reload(me) {
@@ -185,6 +173,11 @@
       if (it.kind === 'cfg') { me.cfg = it; me.cfgId = it.id; } else me.items.push(it);
     }
     me.items.sort((a, b) => b.added - a.added);
+    me.unread = all.unread;
+  }
+  /* 새 판으로 바꾸는 새로고침은, 잠겨 있고 저장 중인 것이 하나도 없을 때만 한다. 저장 도중에 새로고침하면 그 사진을 잃는다. */
+  function maybeReload() {
+    if (reloadWhenLocked && !S && !C.ask && !job && !importing && !picker && !dropped && !Store.busy() && !(pip && pip.on)) { reloadWhenLocked = false; location.reload(); }
   }
   function lock() {
     if (job) job.stop = true;
@@ -196,11 +189,11 @@
     if (C.ask) { C.ask.back = hasVault ? 'calc' : 'setup'; endAsk(null); }
     resetCalc();
     if (hasVault) show('calc');
-    if (reloadWhenLocked && !(pip && pip.on)) { reloadWhenLocked = false; location.reload(); }
+    maybeReload();
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (!picker) lock(); }
-    else if (S && Date.now() - lastTouch > idleMs()) lock();
+    else if (S && !picker && !job && Date.now() - lastTouch > idleMs()) lock();
   });
   addEventListener('pagehide', lock);
   const idleMs = () => ((S && S.cfg.idle) || 3) * 60000;
@@ -211,7 +204,7 @@
     if (!S) return;
     const v = $('stage').querySelector('video');
     // 크게 보기에서 영상이 나오는 동안은 잠그지 않는다. 숏폼(작은 창)만 떠 있을 때는 보관함은 평소처럼 잠긴다.
-    if (job || cam.rec || (v && !v.paused && !v.ended && !$('viewer').hidden)) { lastTouch = Date.now(); return; }
+    if (job || picker || cam.rec || (v && !v.paused && !v.ended && !$('viewer').hidden)) { lastTouch = Date.now(); return; }
     if (Date.now() - lastTouch > idleMs()) lock();
   }, 3000);
 
@@ -260,26 +253,32 @@
   let thumbQ = Promise.resolve();
   const thumbTried = new Set();
   /* 2026-12-25: 열 때 영상 작은 그림을 저절로 만들다가(큰 영상을 통째로 메모리에 올림) 아이폰에서 앱이 거듭 죽었다.
-     그래서 저절로 만드는 것은 작은 사진(40MB 이하)만, 영상은 직접 재생할 때 그 화면에서 뜬다(saveThumbFromPlaying).
-     만들다가 앱이 죽은 적이 있으면(c2 표시가 남아 있으면) 이번에는 아예 만들지 않는다. */
-  let thumbSafe = true;
-  try { if (sessionStorage.getItem('c2')) { thumbSafe = false; sessionStorage.removeItem('c2'); } } catch { /* 없어도 된다 */ }
+     그래서 저절로 만드는 것은 30MB 이하 사진만, 영상은 직접 재생할 때 그 화면에서 뜬다(saveThumbFromPlaying).
+     만들기 전에 표시(tt)를 저장해 두어서, 만들다 앱이 꺼진 사진은 다시 시도하지 않는다. */
   function remakeThumb(me, id) {
     const it = me.items.find(x => x.id === id);
-    if (!thumbSafe || !it || it.kind !== 'image' || it.size > 40 * 1048576 || thumbTried.has(id)) return Promise.resolve(null);
+    if (!it || it.tt || it.kind !== 'image' || it.size > 30 * 1048576 || thumbTried.has(id)) return Promise.resolve(null);
     thumbTried.add(id);
     const p = thumbQ.then(async () => {
-      if (S !== me) return null;
-      let r = null;
-      try { sessionStorage.setItem('c2', '1'); } catch { /* 없어도 된다 */ }
-      try { r = await thumbImage(await Store.readBlob(me.key, id, it)); } catch { r = null; }
-      try { sessionStorage.removeItem('c2'); } catch { /* 없어도 된다 */ }
-      if (!r || !r.bytes || S !== me) return null;
-      await Store.putThumb(me.key, id, r.bytes);
-      return thumbUrl(me, id);
+      if (S !== me || job) { thumbTried.delete(id); return null; }   // 가져오는 중에는 하지 않는다
+      it.tt = 1; await saveMeta(it, me);
+      const r = await Store.readBlob(me.key, id, it).then(thumbImage).catch(() => null);
+      if (r && r.bytes) await Store.putThumb(me.key, id, r.bytes);
+      delete it.tt; await saveMeta(it, me);
+      return r && r.bytes && S === me ? thumbUrl(me, id) : null;
     });
     thumbQ = p.catch(() => null);
     return p;
+  }
+  /* 큰 사진을 크게 봤을 때 작은 그림이 없으면, 이미 펼쳐진 그림에서 떠서 저장한다. */
+  async function saveThumbFromImage(me, it, img) {
+    if (await Store.getThumb(me.key, it.id).catch(() => 1)) return;
+    const bytes = await shrink(img, img.naturalWidth, img.naturalHeight).catch(() => null);
+    if (!bytes || S !== me) return;
+    await Store.putThumb(me.key, it.id, bytes).catch(() => {});
+    if (it.tt || !it.w) { delete it.tt; it.w = img.naturalWidth; it.h = img.naturalHeight; saveMeta(it, me).catch(() => {}); }
+    const u = await thumbUrl(me, it.id), t = u && $('grid').querySelector(`.tile[data-id="${it.id}"] img`);
+    if (t) t.src = u;
   }
   /* 영상을 크게 보며 재생할 때, 작은 그림이 없으면 지금 화면을 떠서 저장한다(이미 재생 중이라 메모리를 더 쓰지 않는다). */
   function saveThumbFromPlaying(me, it, vid) {
@@ -728,8 +727,9 @@
     const j = job = { stop: false };
     let wl = null;
     try { if (navigator.wakeLock) wl = await navigator.wakeLock.request('screen'); } catch { /* 없어도 된다 */ }
+    j.awake = !!wl;
     try { return await fn(j); }
-    finally { job = null; $('prog').hidden = true; if (wl) wl.release().catch(() => {}); }
+    finally { job = null; $('prog').hidden = true; if (wl) wl.release().catch(() => {}); if (!S) setTimeout(maybeReload, 0); }
   }
   async function shrink(src, w, hh) {
     if (!w || !hh) return null;
@@ -741,10 +741,26 @@
     c.width = c.height = 0;
     return b ? new Uint8Array(await b.arrayBuffer()) : null;
   }
-  /* 큰 사진을 통째로 풀면 장당 수십 MB가 메모리에 남는다. 많이 넣으면 아이폰이 앱을 강제로 다시 시작해서
-     가져오기가 중간에 끊겼다. 다 쓴 그림은 바로 놓아 준다. */
+  /* GIF에서 첫 장면만 떼어 낸다. 10MB짜리를 100개 넣어도 그림 기능에는 하나에 수백 KB씩만 넘어간다. */
+  async function gifFirstFrame(blob) {
+    for (let take = 1 << 20; ; take *= 4) {
+      const u = new Uint8Array(await blob.slice(0, take).arrayBuffer());
+      if (u.length < 13 || u[0] !== 71 || u[1] !== 73 || u[2] !== 70) return blob;
+      let p = 13 + (u[10] & 0x80 ? 3 << ((u[10] & 7) + 1) : 0), end = 0;
+      const skip = () => { while (p < u.length && u[p]) p += u[p] + 1; p++; };
+      while (p < u.length) {
+        if (u[p] === 0x21) { p += 2; skip(); }
+        else if (u[p] === 0x2C) { const f = u[p + 9]; p += 11 + (f & 0x80 ? 3 << ((f & 7) + 1) : 0); skip(); if (p <= u.length) end = p; break; }
+        else break;
+      }
+      if (end) return new Blob([u.subarray(0, end), new Uint8Array([0x3B])], { type: 'image/gif' });
+      if (take >= blob.size) return blob;
+    }
+  }
+  /* 다 쓴 그림은 바로 놓아 준다(큰 사진은 한 장을 펼치면 수십 MB). */
   async function thumbImage(f) {
-    const u = URL.createObjectURL(f), img = new Image();
+    const gif = /gif/i.test(f.type || '') || /\.gif$/i.test(f.name || '');
+    const u = URL.createObjectURL(gif ? await gifFirstFrame(f) : f), img = new Image();
     try {
       img.src = u; await img.decode();
       return { bytes: await shrink(img, img.naturalWidth, img.naturalHeight), extra: { w: img.naturalWidth, h: img.naturalHeight } };
@@ -768,8 +784,6 @@
       v.src = u; v.load();
     });
   }
-  /* 가져오다 잠기면(화면 꺼짐·다른 앱) 멈춘다. 다음에 열 때 몇 개에서 멈췄는지 알려 주려고 적어 둔다. */
-  let lastImport = null;   // { total, done, ok }
   const fileKey = (name, size) => (name || '') + '|' + size;
   const kindOf = f => {
     if (f.type.startsWith('image/')) return 'image';
@@ -778,78 +792,139 @@
     if (/\.(jpe?g|png|gif|heic|heif|webp|dng|tiff?|avif)$/i.test(f.name || '')) return 'image';
     return 'file';
   };
-  async function importFiles(files, fromLibrary) {
-    if (!S || job) return;
-    const me = S;
-    // 이미 들어 있는 것(이름과 크기가 같은 것)은 건너뛴다. 빠진 것을 채우려고 같은 것을 다시 골라도 겹치지 않는다.
-    const have = new Set(me.items.map(i => fileKey(i.name, i.size)));
-    let ok = 0, skip = 0, full = false, stopped = false;
-    const failed = [], badSkipped = [], run = lastImport = { total: files.length, done: 0, ok: 0 };
-    const bad = new Set(me.cfg.badFiles || []);   // 지난번에 앱을 멈추게 한 파일
-    const ext = f => ((f.name || '').match(/\.(\w{1,5})$/) || [, '?'])[1].toUpperCase();
-    const byExt = {};
-    for (const f of files) byExt[ext(f)] = (byExt[ext(f)] || 0) + 1;
-    // 앱이 강제로 다시 시작돼도 "몇 번째, 어느 파일에서 끊겼는지" 알려 줄 수 있게 잠깐 적어 둔다(앱을 끄면 지워진다)
-    const mark = f => { try { sessionStorage.setItem('c1', JSON.stringify({ t: run.total, d: run.done, n: f ? f.name || '' : null, s: f ? f.size : 0 })); } catch { /* 없어도 된다 */ } };
-    mark(null);
-    await withJob(async j => {
-      for (let n = 0; n < files.length && !j.stop && !full; n++) {
-        const f = files[n];
-        if (have.has(fileKey(f.name, f.size))) { skip++; run.done = n + 1; continue; }
-        if (bad.has(fileKey(f.name, f.size))) { badSkipped.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)})`); run.done = n + 1; continue; }
-        mark(f);   // 지금 이 파일을 넣는 중
-        run.cur = { name: f.name || '', size: f.size };
-        const kind = kindOf(f);
-        setProg(`${files.length}개 중 ${n + 1}번째를 암호화해서 넣는 중`, 0);
-        let th = null, extra = {};
-        const timeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('시간 초과')), ms))]);
-        try {
-          // 아주 큰 사진(30MB 넘음, RAW·DNG·TIFF)과 큰 영상은 지금 작은 그림을 만들지 않는다. 통째로 풀다가 앱이 죽을 수 있다.
-          const heavyImg = f.size > 30 * 1048576 || /^(DNG|RAW|TIF|TIFF|ARW|CR2|NEF)$/.test(ext(f));
-          const r = kind === 'image' && !heavyImg ? await timeout(thumbImage(f), 15000) : kind === 'video' && f.size <= 150 * 1048576 ? await thumbVideo(f) : null;
-          if (r) { th = r.bytes; extra = r.extra; }
-        } catch { /* 작은 그림을 못 만들어도 넣기는 계속한다 */ }
-        const type = f.type || (kind === 'video' ? 'video/quicktime' : kind === 'image' ? 'image/jpeg' : 'application/octet-stream');
-        const meta = { kind, name: f.name || '', type, added: Date.now(), folder: view.folder || '', ...extra };
-        // 파일 내용을 읽는 데서 영영 멈추는 경우가 있다(아이클라우드에만 원본이 있는 항목 등).
-        // 45초 동안 조금도 진행되지 않으면 그 파일은 포기하고 다음으로 넘어간다.
-        let last = Date.now(), stalled = false, tick = 0;
-        try {
-          const add = Store.addFile(me.key, f, meta, th, p => { last = Date.now(); setProg(null, p); }, () => j.stop || stalled);
-          const watch = new Promise((_, no) => {
-            tick = setInterval(() => {
-              if (j.stop) return;
-              if (Date.now() - last > 45000) { stalled = true; no(Object.assign(new Error('45초 넘게 멈춤'), { name: 'StallError' })); }
-            }, 1000);
-          });
-          const id = await Promise.race([add, watch]);
-          me.items.unshift({ id, ...meta, size: f.size, chunks: Math.ceil(f.size / Store.CHUNK) });
-          have.add(fileKey(f.name, f.size));
-          ok++; run.ok = ok;
-        } catch (e) {
-          if (e.name === 'AbortError' && !stalled) { stopped = true; break; }
-          if (e.name === 'QuotaExceededError') full = true;
-          if (e.name === 'StallError') failed.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)}) — 읽다가 멈춤. 아이클라우드에만 원본이 있는 항목일 수 있습니다`);
-          else failed.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)}, ${e.name || '오류'})`);
-        } finally { clearInterval(tick); }
-        run.done = n + 1; run.cur = null; mark(null);
-        await new Promise(r => setTimeout(r, 30));   // 다 쓴 메모리를 정리할 틈을 준다
-      }
-      if (j.stop) stopped = true;
+  /* ----- 여러 개 가져오기 (2026-12-25 v17 에서 새로 짬) -----
+     원칙: 1) 원본을 먼저 저장하고 작은 그림은 그다음. 작은 그림을 만들다 앱이 꺼져도 원본은 이미 들어 있다.
+           2) 조각 수를 저장소에서 세어 확인한 것만 "들어감"으로 친다(Store.commitItem).
+           3) 무엇이 안 들어갔는지 이름을 반드시 보여 준다. 잠기거나 앱이 꺼져도 다음에 열 때 보여 준다(Store.putRun).
+           4) 어떤 파일도 영영 건너뛰지 않는다.
+     run.st 는 파일마다 한 글자: '.' 아직  'o' 새로 들어감  'd' 이미 있음  'x' 안 들어감 */
+  let importing = null, dropped = 0;   // dropped: 고르는 사이에 잠겨서 버려진 개수
+  const WHY = {
+    EmptyFile: '아이폰이 내용 없는 빈 파일을 넘겨줌', ShortRead: '내용을 끝까지 읽지 못함', NotReadableError: '아이폰이 파일을 읽지 못하게 함',
+    NotFoundError: '아이폰이 파일을 치워 버림', StallError: '45초 동안 읽히지 않음', MissingPart: '저장한 조각이 모자람', QuotaExceededError: '저장 공간 부족'
+  };
+  const whyOf = e => WHY[e && e.name] || `저장 오류 ${(e && e.name) || ''}`.trim();
+  /* p 가 끝나기를 기다리되, 멈추라고 하거나(j.stop) 45초 동안 진행이 없으면 기다림을 그만둔다.
+     예전에는 멈춘 파일 앞에서 "그만두기"를 누르면 영영 끝나지 않아서, 그 뒤로 가져오기가 전부 말없이 안 됐다. */
+  function untilStuck(p, j, beat, ms) {
+    return new Promise((ok, no) => {
+      const t = setInterval(() => {
+        if (j.stop) { clearInterval(t); no(new DOMException('중단', 'AbortError')); }
+        else if (Date.now() - beat.at > ms) { clearInterval(t); beat.stuck = true; no(Object.assign(new Error('멈춤'), { name: 'StallError' })); }
+      }, 300);
+      p.then(v => { clearInterval(t); ok(v); }, e => { clearInterval(t); no(e); });
     });
-    if (S !== me) return;   // 도중에 잠김: 다음에 열 때 enter()가 알려 준다
-    lastImport = null;
-    try { sessionStorage.removeItem('c1'); } catch { /* 없어도 된다 */ }
-    render();
-    const lines = [`아이폰이 넘겨준 것: ${files.length}개 (${Object.entries(byExt).map(([k, v]) => `${k} ${v}`).join(' · ')})`, `새로 넣음: ${ok}개`];
-    if (skip) lines.push(`이미 있어서 건너뜀: ${skip}개`);
-    if (badSkipped.length) lines.push(`지난번에 앱을 멈추게 해서 건너뜀: ${badSkipped.length}개\n  - ${badSkipped.join('\n  - ')}`);
-    if (failed.length) lines.push(`못 넣음: ${failed.length}개\n  - ${failed.join('\n  - ')}`);
-    if (full) lines.push('아이폰 저장 공간이 부족해서 멈췄습니다.');
-    if (stopped && !full) lines.push(`중간에 그만두어서 ${files.length - run.done}개는 넣지 않았습니다.`);
-    lines.push('\n고른 개수보다 "아이폰이 넘겨준 것"이 적으면, 아이폰이 일부를 넘겨주지 않은 것입니다(아이클라우드에만 있는 원본, 준비가 덜 된 영상 등). 같은 것을 다시 고르면 빠진 것만 들어옵니다.');
-    if (ok && fromLibrary) lines.push('\n기본 사진첩이나 파일 앱에 남아 있는 원본은 직접 지워야 합니다. 사진첩의 "최근 삭제된 항목"에서도 지워야 완전히 없어집니다.');
-    await dlg({ title: '넣기 끝', text: lines.join('\n'), cancel: null });
+  }
+  function importFiles(files, fromLibrary) {
+    if (!S) { dropped = files.length; return; }   // 계산기 위에 창을 띄우지 않고, 다음에 열 때 알린다
+    if (job) return dlg({ title: '아직 다른 작업을 하는 중입니다', text: '끝난 다음에 다시 골라 주세요. 방금 고른 것은 넣지 않았습니다.', cancel: null });
+    importing = importRun(files, fromLibrary).finally(() => { importing = null; maybeReload(); });
+    return importing;
+  }
+  async function importRun(files, fromLibrary) {
+    const me = S, folder = view.folder || '';
+    const run = { at: Date.now(), lib: !!fromLibrary, f: files.map(f => [f.name || '', f.size]), st: files.map(() => '.'), why: {}, cur: -1, end: '', awake: true };
+    const save = () => Store.putRun(me.key, run).catch(() => {});
+    const same = new Map();
+    for (const it of me.items) { const k = fileKey(it.name, it.size); if (it.chunks) same.set(k, [...(same.get(k) || []), it]); }
+    await save();
+    await withJob(async j => {
+      run.awake = j.awake;
+      for (let n = 0; n < files.length && !j.stop; n++) {
+        const f = files[n], k = fileKey(f.name, f.size);
+        run.cur = n;
+        setProg(`${files.length}개 중 ${n + 1}번째를 넣는 중` + (j.awake ? '' : '\n화면이 꺼지면 멈춥니다. 가끔 화면을 만져 주세요.'), 0);
+        const beat = { at: Date.now(), stuck: false };
+        try {
+          let twin = false;   // 이름·크기가 같아도 내용까지 같을 때만 건너뛴다
+          for (const it of same.get(k) || []) if (await untilStuck(Store.sameAs(me.key, it, f), j, beat, 45000)) { twin = true; break; }
+          if (twin) { run.st[n] = 'd'; files[n] = null; await save(); continue; }
+          const kind = kindOf(f);
+          // 아이폰이 사진을 아주 많이 넘길 때 100바이트 남짓한 빈 껍데기를 섞어 주는 일이 있다. 그림으로 안 열리면 넣지 않는다.
+          if (kind === 'video' ? f.size < 1024 : kind === 'image' && f.size < 1024 && !await thumbImage(f).catch(() => null)) throw Object.assign(new Error(), { name: 'EmptyFile' });
+          const type = f.type || (kind === 'video' ? 'video/quicktime' : kind === 'image' ? 'image/jpeg' : 'application/octet-stream');
+          const it = { kind, name: f.name || '', type, added: Date.now(), folder, size: f.size, chunks: Math.ceil(f.size / Store.CHUNK) };
+          if (kind !== 'file') it.tt = 1;   // tt: 작은 그림을 만드는 중. 이 표시가 남아 있으면 만들다 앱이 꺼진 것이므로 다시 만들지 않는다.
+          const { size, chunks, ...meta } = it;
+          beat.at = Date.now();
+          const add = Store.addFile(me.key, f, meta, null, p => { beat.at = Date.now(); setProg(null, p); }, () => j.stop || beat.stuck);
+          it.id = await untilStuck(add, j, beat, 45000);
+          me.items.unshift(it);
+          same.set(k, [...(same.get(k) || []), it]);
+          run.st[n] = 'o'; delete run.why[n];
+          await save();
+          if (it.tt) await firstThumb(me, it, f);
+        } catch (e) {
+          if (e.name === 'AbortError' && j.stop) break;
+          if (run.st[n] !== 'o') { run.st[n] = 'x'; run.why[n] = whyOf(e); }
+          await save();
+          if (e.name === 'QuotaExceededError') { run.end = 'full'; break; }
+        }
+        files[n] = null;
+        await new Promise(r => setTimeout(r, 20));   // 다 쓴 메모리를 정리할 틈
+      }
+      run.end = run.end || (S !== me ? 'locked' : j.stop ? 'stop' : 'done');
+      await save();
+    });
+    if (S === me) { render(); await importReport(me, run); }
+  }
+  /* 막 저장한 원본의 작은 그림. 실패해도 원본은 이미 안전하다. */
+  async function firstThumb(me, it, f) {
+    const heavy = it.kind === 'image' ? it.size > 30 * 1048576 || /\.(dng|raw|tiff?|arw|cr2|nef)$/i.test(it.name) : it.size > 150 * 1048576;
+    if (heavy) return;
+    const late = ms => new Promise((_, no) => setTimeout(() => no(new Error('시간 초과')), ms));
+    const r = await Promise.race([it.kind === 'image' ? thumbImage(f) : thumbVideo(f), late(15000)]).catch(() => null);
+    if (r && r.bytes) await Store.putThumb(me.key, it.id, r.bytes).catch(() => {});
+    if (r) Object.assign(it, r.extra);
+    delete it.tt;
+    await saveMeta(it, me).catch(() => {});
+  }
+  /* 가져온 결과. 안 들어간 것은 몇 번째의 어떤 파일인지 전부 보여 준다. */
+  async function importReport(me, run) {
+    // 저장이 끝난 직후 앱이 꺼져서 표시를 못 남긴 하나: 이번 가져오기 뒤에 생긴 같은 이름·크기의 것이 표시보다 많으면 들어간 것이다
+    if (run.st[run.cur] === '.') {
+      const k = fileKey(...run.f[run.cur]), inVault = me.items.filter(it => it.added >= run.at && fileKey(it.name, it.size) === k).length;
+      if (inVault > run.f.filter((f, i) => run.st[i] === 'o' && fileKey(...f) === k).length) run.st[run.cur] = 'o';
+    }
+    const n = c => run.st.filter(x => x === c).length, total = run.st.length, left = total - n('o') - n('d');
+    const ext = {};
+    for (const [name] of run.f) { const e = ((name.match(/\.(\w{1,5})$/) || [, '이름 없음'])[1]).toUpperCase(); ext[e] = (ext[e] || 0) + 1; }
+    const lines = [`아이폰이 넘겨준 것 ${total}개 (${Object.entries(ext).map(([k, v]) => `${k} ${v}`).join(' · ')})`,
+      `보관함에 들어 있음 ${total - left}개 (새로 ${n('o')} · 이미 있던 것 ${n('d')})`, `안 들어간 것 ${left}개`];
+    const why = { stop: '"그만두기"를 눌러서 멈췄습니다.', full: '아이폰 저장 공간이 부족해서 멈췄습니다.',
+      locked: '화면이 꺼지거나 다른 앱으로 나가서 잠기는 바람에 멈췄습니다.', '': '앱이 갑자기 꺼져서 멈췄습니다.' }[run.end];
+    if (why) lines.push('', why);
+    if (run.end === 'locked' && !run.awake) lines.push('이 아이폰에서는 화면이 저절로 꺼지는 것을 앱이 막지 못했습니다. 가져오는 동안만 아이폰 설정 → 디스플레이 및 밝기 → 자동 잠금을 "안 함"으로 바꿔 주세요.');
+    if (left) {
+      lines.push('', '안 들어간 파일 (원본을 지우지 마세요):');
+      run.st.forEach((s, i) => { if (s === '.' || s === 'x') lines.push(`${i + 1}번째  ${run.f[i][0] || '(이름 없음)'}  ${sizeText(run.f[i][1])}  ${run.why[i] || (i !== run.cur ? '차례가 오지 않음' : run.end ? '넣던 중에 멈춤' : '이 파일에서 앱이 꺼짐')}`); });
+      lines.push('', '같은 것을 다시 고르면 안 들어간 것만 넣습니다.');
+    } else lines.push('', '고르신 개수와 "넘겨준 것"이 같은지 한 번 봐 주세요. 적으면 아이폰이 일부를 빼고 넘겨준 것입니다.');
+    if (run.lib && total > left) lines.push('', '사진첩에 있는 원본은 그대로 남아 있습니다. 지우시려면 먼저 "설정 → 보관함 점검"으로 확인해 주세요.');
+    const read = await dlg({ title: left ? `${left}개가 안 들어갔습니다` : '전부 들어갔습니다', text: lines.join('\n'), cancel: null });
+    if (read) await Store.clearRun().catch(() => {});
+  }
+  /* 보관함 점검: 저장된 것을 전부 끝까지 풀어 보고, 깨진 것이 있으면 이름을 보여 준다. */
+  async function checkVault() {
+    const me = S, list = me.items.filter(i => i.chunks), broken = [];
+    if (job) return;
+    let seen = 0;
+    const done = await withJob(async j => {
+      for (const it of list) {
+        if (j.stop) return false;
+        setProg(`${list.length}개 중 ${seen + 1}번째를 확인하는 중`, seen / list.length);
+        try { await Store.verify(me.key, it, () => j.stop); } catch (e) { if (e.name === 'AbortError') return false; broken.push(it); }
+        seen++;
+      }
+      return true;
+    });
+    if (S !== me) return;
+    await dlg({
+      title: broken.length ? `${broken.length}개가 깨져 있습니다` : done ? '전부 정상입니다' : '점검을 그만두었습니다', cancel: null,
+      text: `사진·영상·파일 ${list.length}개 중 ${seen}개를 끝까지 풀어 보았습니다. 정상 ${seen - broken.length}개.` +
+        (me.unread ? `\n\n읽지 못한 항목이 ${me.unread}개 있습니다. 앱을 완전히 닫았다 다시 열고 한 번 더 점검해 주세요.` : '') +
+        (broken.length ? '\n\n깨진 것:\n' + broken.map(i => `${i.name || '(이름 없음)'}  ${sizeText(i.size)}  ${fullDay(i.added)}`).join('\n') + '\n\n원본이나 백업 파일이 있으면 다시 넣어 주세요.' : '')
+    });
   }
   /* ================= 무음 카메라 =================
      시스템 카메라를 쓰지 않고 미리보기 영상에서 직접 뜬다. 그래서 찰칵 소리도, 녹화 시작음도 없다.
@@ -1285,17 +1360,18 @@
         const meta = { kind: 'image', name: stampName('IMG', 'jpg', d), type: 'image/jpeg', added: d.getTime(), folder: view.folder || '', w: c.width, h: c.height };
         c.width = c.height = 0;
         if (!blob) throw new Error('그림을 만들지 못함');
-        if (S !== me) return;
-        const id = await Store.addFile(me.key, blob, meta, th, () => {}, () => S !== me);
+        const id = await Store.addFile(me.key, blob, meta, th, () => {}, () => false);   // 잠겨도 이미 찍은 것은 끝까지 저장한다
         me.items.unshift({ id, ...meta, size: blob.size, chunks: Math.ceil(blob.size / Store.CHUNK) });
         keepThumb(me, id, th);
         cam.saved++;
         if (S === me && $('cam').hidden) render();
         else if (S === me) setCamLast(id);
       } catch (e) { if (e.name !== 'AbortError') cam.failed++; }
-      finally { cam.pending--; camInfo(); }
+      finally { cam.pending--; camInfo(); if (S !== me) lateSaved(); }
     });
   }
+  /* 잠긴 뒤에 저장이 끝난 것이 있으면: 다시 열려 있으면 목록을 새로 읽고, 잠겨 있으면 미뤄 둔 새 판을 적용한다. */
+  function lateSaved() { const me = S; if (me) reload(me).then(() => { if (S === me && !view.sel && !V) render(); }).catch(() => {}); else maybeReload(); }
 
   /* 영상: 녹화되는 대로 1초마다 받아서 바로 암호화해 저장한다. 긴 영상도 메모리에 쌓이지 않는다. */
   async function startRec() {
@@ -1345,7 +1421,7 @@
           if ($('cam').hidden) render(); else setCamLast(wr.id);
         }
       }).catch(() => { cam.failed++; }).finally(() => {
-        camInfo();
+        camInfo(); if (S !== me) lateSaved();
         if (r.error && r.error.name === 'QuotaExceededError' && S === me) {
           dlg({ title: '저장 공간이 부족합니다', text: '녹화를 멈췄습니다. 그때까지 찍힌 부분은 남아 있습니다.', cancel: null });
         }
@@ -1481,7 +1557,7 @@
       const p = pip; pip = null;
       dropPip(p);
       if ($('stage').contains(v)) $('stage').replaceChildren();
-      if (reloadWhenLocked && !S) { reloadWhenLocked = false; location.reload(); }   // 작은 창 때문에 미뤄 둔 새 판 적용
+      maybeReload();   // 작은 창 때문에 미뤄 둔 새 판 적용
     }
   }
   function watchPip(v) {
@@ -1641,7 +1717,7 @@
       const u = await whole('여는 중');
       if (!u) return;
       const img = h('img', { alt: '' });
-      img.onload = () => { if (!stale()) fitImage(); };
+      img.onload = () => { if (!stale()) { fitImage(); saveThumbFromImage(me, it, img); } };
       img.onerror = () => { if (!stale()) info('이 형식은 여기서 볼 수 없습니다. "더보기"에서 꺼내서 보세요.'); };
       st.replaceChildren(img); img.src = u;
     } else if (it.kind === 'video') {
@@ -1746,13 +1822,14 @@
     const f = new File([blob], name, { type: blob.type || 'application/octet-stream' });
     if (touch && navigator.canShare && navigator.canShare({ files: [f] })) {
       picker = true;
-      try { await navigator.share({ files: [f] }); return; }
-      catch (e) { if (e.name === 'AbortError') return; }
+      try { await navigator.share({ files: [f] }); return true; }
+      catch (e) { if (e.name === 'AbortError') return false; }
       finally { picker = false; lastTouch = Date.now(); }
     }
     const u = URL.createObjectURL(blob), a = h('a', { href: u, download: name });
     document.body.append(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(u), 60000);
+    return true;
   }
   async function exportItem(it) {
     const me = S;
@@ -1773,6 +1850,7 @@
     [`자동 잠금: ${(S.cfg.idle || 3)}분 동안 안 만지면`, setIdle],
     ['백업 파일 만들기', backup],
     ['백업 파일에서 되살리기', () => openPicker('inRestore')],
+    ['보관함 점검 (전부 제대로 들어 있는지)', checkVault],
     ['저장 공간 보기', showSpace]
   ]);
   async function changePass() {
@@ -1797,6 +1875,7 @@
     if (!fake || S !== me) return;
     try {
       if (!me.real) throw new Error('지금 암호가 맞지 않습니다');
+      if (me.unread) throw new Error('저장소를 다 읽지 못한 상태입니다. 앱을 완전히 닫았다 다시 연 뒤에 해 주세요.');
       me.cfg.decoy = await Store.setDecoy(real, fake, me.cfg.decoy);
       await saveCfg();
       await dlg({ title: '가짜 암호를 정했습니다', cancel: null });
@@ -1832,15 +1911,25 @@
       text: `파일 ${parts.length}개로 나뉩니다. 암호화된 그대로 들어 있어서 암호 없이는 열 수 없습니다.\n\n되살릴 때는 ${parts.length}개를 한꺼번에 골라야 합니다.`
     });
     if (!go || S !== me) return;
+    const lost = new Set();
     for (let p = 0; p < parts.length; p++) {
-      const blob = await withJob(j => {
+      let err = null, stop = false;
+      const r = await withJob(async j => {
         setProg(`백업 파일 ${p + 1} / ${parts.length} 만드는 중`, 0);
-        return Store.makeBackup(parts[p], x => setProg(null, x), () => j.stop).catch(() => null);
+        try { return await Store.makeBackup(parts[p], x => setProg(null, x), () => j.stop); } catch (e) { err = e; stop = j.stop; return null; }
       });
-      if (!blob || S !== me) return;
-      if (!await dlg({ title: `백업 파일 ${p + 1} / ${parts.length}`, text: '저장할 곳을 골라 주세요. "파일에 저장"을 권합니다.', ok: '저장하기' })) return;
-      await save(blob, `calc-${day}-${p + 1}of${parts.length}.bin`);
+      if (S !== me) return;
+      if (!r) return dlg({ title: '백업을 끝내지 못했습니다', cancel: null,
+        text: (stop ? '그만두기를 눌러서 멈췄습니다.' : `오류: ${(err && (err.message || err.name)) || '알 수 없음'}`) + `\n\n${parts.length}개 중 ${p}개만 저장했습니다. 전부 있어야 되살릴 수 있으니 처음부터 다시 만들어 주세요.` });
+      r.missing.forEach(x => lost.add(x));
+      for (;;) {   // 저장 창을 취소하면 넘어가지 않고 다시 묻는다
+        if (!await dlg({ title: `백업 파일 ${p + 1} / ${parts.length}`, text: '저장할 곳을 골라 주세요. "파일에 저장"을 권합니다.', ok: '저장하기', cancel: '백업 그만두기' })) return;
+        if (await save(r.blob, `calc-${day}-${p + 1}of${parts.length}.bin`)) break;
+        if (S !== me) return;
+      }
     }
+    const names = me.items.filter(i => lost.has(i.id)).map(i => i.name || '(이름 없음)');
+    await dlg({ title: '백업을 마쳤습니다', cancel: null, text: `백업 파일 ${parts.length}개를 저장했습니다.` + (names.length ? `\n\n조각이 빠져서 백업되지 않은 것 ${names.length}개:\n${names.join('\n')}` : '') });
   }
   async function doRestore(files) {
     if (job) return;
@@ -1854,7 +1943,7 @@
     });
     if (S !== me) return;
     if (err) return dlg({ title: '되살리지 못했습니다', text: err.message, cancel: null });
-    const text = `${r.ok}개를 되살렸습니다.` + (r.bad ? `\n${r.bad}개는 조각이 모자라서 뺐습니다. 백업 파일을 전부 골랐는지 확인해 주세요.` : '');
+    const text = `${r.ok}개를 되살렸습니다.` + (r.fixed ? `\n빠진 조각을 채워서 고친 것: ${r.fixed}개` : '') + (r.bad ? `\n${r.bad}개는 조각이 모자라서 뺐습니다. 백업 파일을 전부 골랐는지 확인해 주세요.` : '');
     if (me) { await reload(me); if (S === me) render(); return dlg({ title: '되살리기 끝', text, cancel: null }); }
     hasVault = true;
     await dlg({ title: '되살리기 끝', text: text + '\n\n이제 계산기가 나옵니다. 예전 암호를 누르고 = 를 누르세요.', cancel: null });
@@ -1926,7 +2015,7 @@
       const hadOld = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!hadOld) return;
-        if (!S && !C.ask && !job && !picker && !(pip && pip.on)) location.reload(); else reloadWhenLocked = true;
+        reloadWhenLocked = true; maybeReload();
       });
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
