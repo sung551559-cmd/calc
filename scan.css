@@ -1,0 +1,53 @@
+/* 문서 스캔 화면. 이름은 모두 sc- 로 시작한다. */
+.sc-root { z-index: 18; -webkit-user-select: none; user-select: none; }
+.sc-head { display: flex; align-items: center; justify-content: space-between; flex: none; height: 48px; padding: 0 6px; }
+.sc-title { flex: 1; min-width: 0; text-align: center; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-txt { flex: none; min-width: 84px; height: 44px; padding: 0 10px; text-align: left; font-size: 17px; color: #fff; }
+.sc-done { text-align: right; font-weight: 600; color: #ffd60a; }
+.sc-txt:disabled { opacity: .35; }
+.sc-hint { flex: none; margin: 0; padding: 2px 20px 6px; text-align: center; font-size: 14px; line-height: 1.4; color: #d1d1d6; word-break: keep-all; }
+.sc-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
+.sc-view { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); touch-action: none; }
+.sc-crop { position: absolute; left: 0; top: 0; width: 100%; height: 100%; touch-action: none; }
+.sc-wait { position: absolute; left: 0; right: 0; top: 50%; margin: 0; transform: translateY(-50%); text-align: center; color: var(--sub); font-size: 15px; pointer-events: none; }
+.sc-toast { position: absolute; left: 12px; right: 12px; bottom: 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 6px 2px 14px;
+  border-radius: 12px; background: rgba(58,58,60,.96); font-size: 14px; }
+.sc-toast button { flex: none; height: 44px; padding: 0 10px; color: #ffd60a; font-weight: 600; }
+
+/* 쪽 목록 */
+.sc-strip { flex: none; display: flex; gap: 8px; height: 84px; padding: 8px 14px 4px; overflow-x: auto; scrollbar-width: none; touch-action: pan-x; position: relative; }
+.sc-strip::-webkit-scrollbar { display: none; }
+.sc-pg { position: relative; flex: none; display: grid; place-items: center; width: 54px; height: 72px; padding: 0; border-radius: 6px; background: #2c2c2e; overflow: hidden; }
+.sc-pg canvas { max-width: 100%; max-height: 100%; display: block; }
+.sc-pg b { position: absolute; left: 3px; bottom: 3px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: rgba(0,0,0,.72); font-size: 11px; line-height: 18px; text-align: center; }
+.sc-pg i { position: absolute; right: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #ff9f0a; color: #000; font: 700 13px/18px -apple-system, sans-serif; text-align: center; }
+.sc-pg.on::after { content: ""; position: absolute; inset: 0; border: 3px solid #ffd60a; border-radius: 6px; }
+
+/* 아래 도구 */
+.sc-tools { flex: none; padding: 4px 0 6px; }
+.sc-looks { display: flex; gap: 6px; padding: 4px 12px; }
+.sc-looks button { flex: 1; min-width: 0; height: 44px; border-radius: 12px; background: #1c1c1e; color: #d1d1d6; font-size: 14px; font-weight: 500; white-space: nowrap; }
+.sc-looks button.on { background: #ffd60a; color: #000; font-weight: 700; }
+.sc-looks button:disabled { opacity: .5; }
+.sc-all { display: block; margin: 0 auto; height: 44px; padding: 0 16px; color: var(--acc); font-size: 14px; }
+.sc-row { display: flex; padding: 4px 8px 0; }
+.sc-row button { flex: 1; min-width: 0; height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: #fff; font-size: 12px; white-space: nowrap; }
+.sc-row button svg { width: 24px; height: 24px; }
+.sc-row button span { line-height: 1.2; }
+.sc-row button:disabled { opacity: .3; }
+.sc-row button:active { opacity: .5; }
+
+/* 저장 방법 고르기 */
+.sc-sheet { position: absolute; inset: 0; z-index: 2; display: flex; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.6);
+  padding: 12px 12px calc(env(safe-area-inset-bottom) + 12px); }
+.sc-box { width: 100%; max-width: 460px; padding: 18px 16px 12px; border-radius: 18px; background: #1c1c1e; display: flex; flex-direction: column; gap: 10px; }
+.sc-box h2 { margin: 0 0 2px; font-size: 18px; font-weight: 700; }
+.sc-act { display: flex; align-items: center; gap: 14px; padding: 12px 14px; min-height: 64px; border-radius: 12px; background: #2c2c2e; text-align: left; }
+.sc-act svg { width: 26px; height: 26px; color: var(--acc); }
+.sc-act b, .sc-act small { display: block; line-height: 1.35; }
+.sc-act b { font-weight: 600; }
+.sc-act small { color: var(--sub); font-size: 13px; }
+.sc-back { height: 48px; color: var(--acc); font-size: 17px; }
+.sc-back:disabled { opacity: .4; }
+.sc-bar { height: 6px; border-radius: 3px; background: #3a3a3c; overflow: hidden; }
+.sc-bar i { display: block; width: 0; height: 100%; background: #ffd60a; transition: width .2s; }

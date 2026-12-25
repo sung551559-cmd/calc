@@ -1,0 +1,75 @@
+/* 사진에 그리기·가리기 화면 (markup.js) */
+.mk-root { z-index: 18; touch-action: manipulation; }
+.mk-root button { -webkit-user-select: none; user-select: none; }
+.mk-root button:disabled { opacity: .3; }
+.mk-root button:active:not(:disabled) { opacity: .6; }
+
+.mk-top { flex: none; display: flex; align-items: center; justify-content: space-between; height: 48px; padding: 0 6px; }
+.mk-txt { min-width: 60px; height: 44px; padding: 0 10px; font-size: 17px; white-space: nowrap; }
+.mk-done { color: #ffd60a; font-weight: 600; }
+.mk-mid { display: flex; }
+.mk-ib { display: grid; place-items: center; width: 48px; height: 44px; }
+.mk-ib svg { width: 24px; height: 24px; }
+
+.mk-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.mk-cv { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.mk-pill { position: absolute; top: 4px; left: 50%; transform: translateX(-50%); height: 44px; padding: 0 16px; border-radius: 22px; background: rgba(44,44,46,.88); font-size: 14px; white-space: nowrap; }
+.mk-dot { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border-radius: 50%; box-shadow: 0 0 0 1.5px #fff, 0 0 0 3px rgba(0,0,0,.5); pointer-events: none; }
+.mk-toast { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); padding: 9px 16px; border-radius: 18px; background: rgba(58,58,60,.96);
+  font-size: 14px; line-height: 1.4; text-align: center; word-break: keep-all; pointer-events: none; }
+
+.mk-panel { flex: none; width: 100%; max-width: 480px; margin: 0 auto; padding: 6px 8px 2px; }
+.mk-row { display: flex; align-items: center; justify-content: center; gap: 8px; height: 48px; }
+.mk-tools { display: flex; }
+.mk-tool { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; height: 54px; color: var(--sub); }
+.mk-tool svg { width: 25px; height: 25px; }
+.mk-tool span { font-size: 12px; line-height: 1.4; white-space: nowrap; }
+.mk-tool[aria-pressed="true"] { color: #ffd60a; }
+
+.mk-colors { display: flex; justify-content: space-between; width: 100%; max-width: 400px; margin: 0 auto; }
+.mk-color { position: relative; flex: 1; max-width: 48px; height: 44px; }
+.mk-color::before { content: ""; position: absolute; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(255,255,255,.35); }
+.mk-color[aria-pressed="true"]::after { content: ""; position: absolute; left: 50%; top: 50%; width: 38px; height: 38px; margin: -19px 0 0 -19px; border-radius: 50%; border: 2.5px solid #fff; box-sizing: border-box; }
+
+.mk-slide { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 8px; }
+.mk-dot1, .mk-dot2 { flex: none; border-radius: 50%; background: #d1d1d6; }
+.mk-dot1 { width: 5px; height: 5px; } .mk-dot2 { width: 15px; height: 15px; }
+.mk-range { -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; width: 100%; height: 44px; margin: 0; background: transparent; touch-action: none; }
+.mk-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: #48484a; }
+.mk-range::-webkit-slider-thumb { -webkit-appearance: none; width: 28px; height: 28px; margin-top: -12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgba(0,0,0,.5); }
+
+.mk-seg { flex: none; display: flex; align-items: center; height: 44px; padding: 0 2px; border-radius: 11px; background: #1c1c1e; }
+.mk-opt { position: relative; isolation: isolate; min-width: 46px; height: 44px; padding: 0 10px; font-size: 15px; white-space: nowrap; color: #d1d1d6; display: grid; place-items: center; }
+.mk-ic .mk-opt { width: 44px; padding: 0; }
+.mk-opt[aria-pressed="true"] { color: #fff; font-weight: 600; }
+.mk-opt[aria-pressed="true"]::before { content: ""; position: absolute; inset: 3px 1px; border-radius: 9px; background: #58585c; }
+.mk-opt::before { z-index: -1; }
+
+.mk-chip { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 44px; padding: 0 14px; border-radius: 22px; background: #2c2c2e; font-size: 15px; white-space: nowrap; }
+.mk-chip[aria-pressed="true"] { background: #fff; color: #000; font-weight: 600; }
+.mk-chip svg { width: 18px; height: 18px; stroke-width: 2.2; }
+.mk-red { color: #ff453a; }
+.mk-hint { margin: 0; color: var(--sub); font-size: 13px; line-height: 1.35; text-align: center; word-break: keep-all; }
+.mk-big { color: #fff; font-size: 16px; }
+.mk-safe { flex: 1; color: #ffd60a; padding: 0 4px; }
+
+.mk-cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: rgba(0,0,0,.6); font-size: 15px; z-index: 3; }
+.mk-spin { width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(255,255,255,.25); border-top-color: #fff; animation: mk-turn .8s linear infinite; }
+@keyframes mk-turn { to { transform: rotate(360deg); } }
+
+.mk-ask { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(0,0,0,.6); z-index: 4; }
+.mk-card { width: 100%; max-width: 330px; padding: 20px 16px 16px; border-radius: 18px; background: #1c1c1e; text-align: center; }
+.mk-card h2 { margin: 0 0 6px; font-size: 18px; }
+.mk-card p { margin: 0 0 16px; color: #c7c7cc; font-size: 15px; word-break: keep-all; }
+.mk-big1 { display: block; width: 100%; height: 48px; margin-top: 8px; border-radius: 12px; background: #2c2c2e; font-weight: 600; }
+
+/* 글자 쓰는 화면: 높이는 자판을 뺀 만큼으로 markup.js 가 맞춘다 */
+.mk-ed { position: fixed; left: 0; right: 0; top: 0; height: 100%; display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); z-index: 5; }
+.mk-editing .mk-top, .mk-editing .mk-panel { visibility: hidden; }
+.mk-editing .mk-stage { opacity: .25; }
+.mk-edtop { flex: none; display: flex; align-items: center; justify-content: space-between; height: 48px; padding: 0 6px; }
+.mk-edmid { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 8px 16px; }
+.mk-ta { display: block; width: 100%; max-width: 460px; max-height: 100%; margin: 0; padding: 6px 12px; border: 0; border-radius: 10px; outline: 0; resize: none; overflow-y: auto; background: transparent;
+  font-size: 28px; font-weight: 600; line-height: 1.25; text-align: center; -webkit-user-select: text; user-select: text; touch-action: manipulation; }
+.mk-ta::placeholder { color: rgba(160,160,168,.9); }
+.mk-ed .mk-colors { flex: none; padding: 4px 8px 8px; }

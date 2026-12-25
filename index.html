@@ -13,6 +13,9 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="editor.css">
+<link rel="stylesheet" href="scan.css">
+<link rel="stylesheet" href="markup.css">
 <title>계산기</title>
 </head>
 <body>
@@ -70,6 +73,7 @@
   <footer id="selBar" hidden>
     <button id="selSave" type="button"><svg viewBox="0 0 24 24"><path d="M12 15V3M7.5 7.5L12 3l4.5 4.5"/><path d="M5 11v8.5h14V11"/></svg><span>사진첩에 저장</span></button>
     <button id="selMove" type="button"><svg viewBox="0 0 24 24"><path d="M3 7.5h6l2 2h10v9.5H3z"/><path d="M12 12.5v5M9.5 15h5"/></svg><span>앨범에 넣기</span></button>
+    <button id="selScan" type="button"><svg viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M8 9.5h8M8 12.5h8M8 15.5h5"/></svg><span>스캔 · PDF</span></button>
     <button id="selDel" type="button"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg><span>지우기</span></button>
   </footer>
   <nav id="tabbar">
@@ -93,6 +97,7 @@
     <div id="vStrip"></div>
     <footer>
       <button id="vSave" type="button" aria-label="사진첩에 저장"><svg viewBox="0 0 24 24"><path d="M12 15V3M7.5 7.5L12 3l4.5 4.5"/><path d="M5 11v8.5h14V11"/></svg></button>
+      <button id="vEdit" type="button" aria-label="편집"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
       <button id="vAlbum" type="button" aria-label="앨범에 넣기"><svg viewBox="0 0 24 24"><path d="M3 7.5h6l2 2h10v9.5H3z"/><path d="M12 12.5v5M9.5 15h5"/></svg></button>
       <button id="vInfo" type="button" aria-label="정보"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></svg></button>
       <button id="vDel" type="button" aria-label="지우기"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg></button>
@@ -106,7 +111,7 @@
   <div id="camFrame" hidden><i></i><i></i><i></i><i></i></div>
   <div id="camCount" hidden></div>
   <header>
-    <button id="camClose" type="button">닫기</button>
+    <button id="camClose" type="button">보관함</button>
     <span id="camInfo"></span>
     <button id="camTorch" type="button" hidden>손전등</button>
     <button id="camSetBtn" type="button">설정</button>
@@ -142,6 +147,10 @@
 </div>
 
 <script src="store.js"></script>
+<script src="burst.js"></script>
+<script src="editor.js"></script>
+<script src="scan.js"></script>
+<script src="markup.js"></script>
 <script src="main.js"></script>
 </body>
 </html>

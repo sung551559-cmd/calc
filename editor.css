@@ -1,0 +1,85 @@
+/* 사진 편집 화면 (editor.js) */
+.ed-root { z-index: 18; touch-action: none; overflow: hidden; }
+.ed-root button { touch-action: manipulation; }
+.ed-root button:disabled { opacity: .3; }
+.ed-top { flex: none; display: flex; align-items: center; justify-content: space-between; height: 48px; padding: 0 8px; }
+.ed-mid { display: flex; align-items: center; gap: 2px; }
+.ed-txt { min-width: 52px; height: 44px; padding: 0 8px; font-size: 17px; white-space: nowrap; }
+.ed-reset { font-size: 15px; color: #ff453a; }
+.ed-done { font-weight: 600; color: var(--sub); }
+.ed-done.on { color: #ffd60a; }
+.ed-ic { display: grid; place-items: center; width: 44px; height: 44px; }
+.ed-loading .ed-panel, .ed-loading .ed-tabs, .ed-loading .ed-mid, .ed-loading .ed-done { opacity: .3; pointer-events: none; }
+
+.ed-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; }
+.ed-cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.ed-wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--sub); font-size: 15px; }
+.ed-badge { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); padding: 3px 12px; border-radius: 999px; background: rgba(28,28,30,.8); font-size: 13px; font-weight: 600; pointer-events: none; }
+
+/* 자르는 칸 */
+.ed-frame { position: absolute; pointer-events: none; box-shadow: 0 0 0 1px rgba(255,255,255,.85); }
+.ed-frame i { position: absolute; background: #fff; }
+.ed-tl, .ed-tr, .ed-bl, .ed-br { width: 22px; height: 22px; }
+.ed-frame .ed-tl, .ed-frame .ed-tr, .ed-frame .ed-bl, .ed-frame .ed-br { background: none; border: 0 solid #fff; }
+.ed-frame .ed-tl { left: -4px; top: -4px; border-width: 4px 0 0 4px; }
+.ed-frame .ed-tr { right: -4px; top: -4px; border-width: 4px 4px 0 0; }
+.ed-frame .ed-bl { left: -4px; bottom: -4px; border-width: 0 0 4px 4px; }
+.ed-frame .ed-br { right: -4px; bottom: -4px; border-width: 0 4px 4px 0; }
+.ed-t, .ed-b { left: 50%; width: 22px; height: 4px; margin-left: -11px; }
+.ed-l, .ed-r { top: 50%; width: 4px; height: 22px; margin-top: -11px; }
+.ed-t { top: -4px; } .ed-b { bottom: -4px; } .ed-l { left: -4px; } .ed-r { right: -4px; }
+.ed-frame .ed-v1, .ed-frame .ed-v2, .ed-frame .ed-h1, .ed-frame .ed-h2 { background: rgba(255,255,255,.55); opacity: 0; transition: opacity .15s; }
+.ed-frame.ed-act .ed-v1, .ed-frame.ed-act .ed-v2, .ed-frame.ed-act .ed-h1, .ed-frame.ed-act .ed-h2 { opacity: 1; }
+.ed-v1, .ed-v2 { top: 0; bottom: 0; width: 1px; } .ed-h1, .ed-h2 { left: 0; right: 0; height: 1px; }
+.ed-v1 { left: 33.333%; } .ed-v2 { left: 66.667%; } .ed-h1 { top: 33.333%; } .ed-h2 { top: 66.667%; }
+
+/* 아래 도구 */
+.ed-panel { flex: none; height: 154px; overflow: hidden; }
+.ed-rbox { height: 62px; padding-top: 4px; touch-action: none; }
+.ed-val { height: 22px; display: flex; justify-content: center; align-items: center; gap: 6px; font-size: 14px; line-height: 1; }
+.ed-vn { color: #d1d1d6; }
+.ed-vv { min-width: 10px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ed-vv.ed-nz { color: #ffd60a; }
+.ed-rul { display: block; width: 100%; height: 34px; outline: none; }
+.ed-rul.ed-off { opacity: .25; }
+.ed-row { display: flex; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; touch-action: pan-x; position: relative; }
+.ed-row::-webkit-scrollbar { display: none; }
+.ed-root .ed-row button { flex: none; touch-action: pan-x; }
+.ed-tools { height: 92px; padding: 8px 10px 0; }
+.ed-tool { width: 68px; height: 78px; display: flex; flex-direction: column; align-items: center; gap: 5px; color: #d1d1d6; }
+.ed-circ { position: relative; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: #1c1c1e; }
+.ed-circ svg { width: 25px; height: 25px; stroke-width: 1.6; }
+.ed-circ .ed-ring { position: absolute; inset: 0; width: 48px; height: 48px; color: #ffd60a; stroke-width: 2.4; stroke-linecap: butt; }
+.ed-tool.on { color: #fff; }
+.ed-tool.on .ed-circ { background: #3a3a3c; }
+.ed-lb { font-size: 12px; line-height: 1.3; white-space: nowrap; }
+.ed-tool.on .ed-lb, .ed-fil.on .ed-lb { color: #ffd60a; font-weight: 600; }
+.ed-fils { height: 92px; padding: 4px 10px 0; }
+.ed-fil { width: 74px; height: 84px; display: flex; flex-direction: column; align-items: center; gap: 5px; color: #d1d1d6; }
+.ed-th { width: 58px; height: 58px; border-radius: 8px; background: #1c1c1e; display: block; }
+.ed-fil.on .ed-th { box-shadow: 0 0 0 2px #000, 0 0 0 4px #ffd60a; }
+.ed-crop { height: 92px; }
+.ed-chips { height: 44px; padding: 0 10px; }
+.ed-chip { min-width: 44px; height: 44px; padding: 0 1px; display: grid; place-items: center; margin: 0 auto; }
+.ed-chip span { display: block; padding: 0 8px; height: 28px; line-height: 28px; border-radius: 999px; font-size: 14px; color: #c7c7cc; white-space: nowrap; }
+.ed-chip.on span { background: #3a3a3c; color: #ffd60a; font-weight: 600; }
+.ed-turn { display: flex; height: 48px; padding: 0 8px; }
+.ed-tb { flex: 1 1 auto; height: 46px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 14px; color: #fff; white-space: nowrap; }
+.ed-tb:active, .ed-ic:active, .ed-txt:active { opacity: .5; }
+.ed-tabs { flex: none; display: flex; height: 52px; border-top: 1px solid var(--line); }
+.ed-tab { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; font-size: 11px; line-height: 1.3; font-weight: 500; color: var(--sub); }
+.ed-tab svg { width: 24px; height: 24px; }
+.ed-tab.on { color: #ffd60a; }
+
+/* 물어보는 칸 */
+.ed-ask { position: absolute; inset: 0; z-index: 2; display: flex; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.55);
+  padding: 0 12px calc(env(safe-area-inset-bottom) + 12px); }
+.ed-box { width: 100%; max-width: 440px; padding: 20px 16px 14px; background: #1c1c1e; border-radius: 18px; display: flex; flex-direction: column; gap: 8px; }
+.ed-box p { margin: 0; text-align: center; }
+.ed-q { font-size: 17px; font-weight: 600; }
+.ed-s { font-size: 14px; color: #c7c7cc; }
+.ed-abtn { height: 50px; border-radius: 12px; background: #2c2c2e; font-size: 17px; }
+.ed-abtn:first-of-type { margin-top: 6px; }
+.ed-red { color: #ff453a; font-weight: 600; }
+.ed-bar { height: 6px; margin: 8px 4px; border-radius: 3px; background: #3a3a3c; overflow: hidden; }
+.ed-bar i { display: block; width: 0; height: 100%; background: #ffd60a; }

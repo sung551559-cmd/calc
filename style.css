@@ -267,3 +267,6 @@ button.round { flex: none; display: grid; place-items: center; width: 38px; heig
   #bAdd { right: calc(env(safe-area-inset-right) + 18px); }
   #jump { right: env(safe-area-inset-right); }
 }
+#camSet .hint { white-space: pre-wrap; }
+#toast { white-space: normal; width: max-content; border-radius: 18px; text-align: center; }
+#camSet { max-height: calc(100% - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 70px); }

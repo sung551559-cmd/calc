@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v19';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v20';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -139,7 +139,9 @@
     catch { if (S && $('album').hidden) S = null; /* 틀리거나 저장소를 못 읽으면 계산기로 남는다. 다시 누르면 다시 해 본다 */ }
     finally { unlocking = false; }
   }
-  async function enter(s) {
+  /* first: 처음 만든 직후(안내 창을 먼저 보여 준다). 그 밖에는 아이폰 카메라처럼 카메라가 먼저 나온다(설정에서 바꿀 수 있음).
+     알릴 것이나 이어 쓸 글이 있으면 그것이 먼저라 카메라는 열지 않는다. */
+  async function enter(s, first) {
     const me = S = { key: s.key, real: s.real, items: [], cfg: { kind: 'cfg' }, cfgId: null, urls: new Map() };
     lastTouch = Date.now();
     // 잠그기 전에 하던 가져오기가 마무리(지금 파일 저장·기록)될 틈을 준다. 길어도 5초.
@@ -150,6 +152,8 @@
     view.page = 'all'; view.kind = 'all'; view.folder = ''; view.sel = null;
     const fixed = await repairItems(me).catch(() => 0);
     if (S !== me) return;
+    const camFirst = !first && me.cfg.first !== 'album' && !me.unread && !dropped && !importing;
+    if (camFirst) camCover();   // 목록이 번쩍 보였다 바뀌지 않게 카메라 화면으로 먼저 덮는다
     resetCalc(); show('album'); render();
     if (fixed) toast(`${fixed}개를 사진·영상으로 바로잡았습니다`);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
@@ -158,8 +162,9 @@
       text: '지워진 것이 아니라, 아이폰 저장소가 지금 읽히지 않는 것일 수 있습니다. 앱을 완전히 닫았다 다시 열어 주세요. 그 전에는 새로 넣거나 지우지 않는 것이 좋습니다.'
     });
     if (S !== me) return;
-    const run = await Store.getRun(me.key).catch(() => null);
+    const run = await Store.getRun(me.key).catch(() => null), draft = await Store.getDraft(me.key).catch(() => null);
     if (S !== me) return;
+    if (camFirst) { if (run || draft) closeCam(); else { openCam(true); return; } }   // 기다리지 않는다: 카메라가 켜지는 동안 잠갔다가 바로 다시 비번을 칠 수 있게
     if (run) await importReport(me, run);   // 지난번 가져오기 결과를 아직 못 보여 줬으면 지금 보여 준다
     if (dropped && S === me) {
       const n = dropped; dropped = 0;
@@ -182,6 +187,8 @@
   }
   function lock() {
     if (job) job.stop = true;
+    if (cam.burst) { cam.burst.hurry(); mark(false); }   // 합치던 사진은 지금까지 된 것으로 바로 저장한다
+    for (const m of tools()) m.close();
     keepDraft(S);
     if (S) for (const u of S.urls.values()) URL.revokeObjectURL(u);
     S = null; view.sel = null;
@@ -440,7 +447,7 @@
     if (!view.sel) return;
     const n = view.sel.size;
     $('title').textContent = $('mini').textContent = n ? `${n}개 선택됨` : '항목 선택';
-    for (const id of ['selSave', 'selMove', 'selDel']) $(id).disabled = !n;
+    for (const id of ['selSave', 'selMove', 'selScan', 'selDel']) $(id).disabled = !n;
     const all = filtered().length;
     $('selAll').textContent = n && n === all ? '선택 해제' : '모두 선택';
   }
@@ -988,7 +995,7 @@
   /* ================= 무음 카메라 =================
      시스템 카메라를 쓰지 않고 미리보기 영상에서 직접 뜬다. 그래서 찰칵 소리도, 녹화 시작음도 없다.
      설정은 보관함 설정(S.cfg)에 둔다: camSize(big|light) camRatio(4:3|16:9|1:1) camLook(vivid|raw)
-     camQ4k camMic camGrid camTimer camLabel(마지막으로 고른 후면 렌즈 이름) */
+     camQ4k camMic camGrid camTimer camHow camAuto */
   const PHOTO_RES = [[4032, 3024], [3840, 2160], [3264, 2448], [2592, 1944], [1920, 1440]];
   const LIGHT_RES = [1920, 1440];
   /* "기본 카메라처럼"의 대비. 2026-12-25 사용자가 보낸 사진 3쌍(기본 카메라 / 이 앱)의 같은 물체 색을 비교해 정했다:
@@ -998,7 +1005,7 @@
   const cam = {
     stream: null, mode: 'photo', facing: 'environment', deviceId: null, label: '', devices: [], zoom: null, z: 1,
     rec: null, grabbing: false, queue: Promise.resolve(), saved: 0, pending: 0, failed: 0,
-    canTorch: false, torch: false, count: null, lastId: null, lensKey: '', tok: 0, opening: 0
+    canTorch: false, torch: false, count: null, lastId: null, lensKey: '', tok: 0, opening: 0, burst: null, last: '', quiet: false
   };
   const camCfg = () => (S && S.cfg) || {};
   const lookOn = () => camCfg().camLook !== 'raw';
@@ -1109,7 +1116,7 @@
     if (!S || !cam.stream) return;
     if (c.dev.deviceId !== cam.deviceId) {
       if (cam.rec) return;
-      if (await startCam(c.dev.deviceId) && S) { S.cfg.camLabel = cam.label; saveCfg().catch(() => {}); }
+      await startCam(c.dev.deviceId);
       if (c.z > 1) zoomTo(c.z);
     } else zoomTo(c.z);
   }
@@ -1177,8 +1184,13 @@
     if (photo) {
       rows.push(seg('크기', [['big', '크게 · 1200만'], ['light', '가볍게 · 280만']], c.camSize || 'big', val => set('camSize', val, true)));
       rows.push(h('p', { class: 'hint', text: '"가볍게"는 화면이 부드럽고 파일이 작습니다. 글씨를 찍을 때는 "크게"를 권합니다.' }));
+      rows.push(seg('찍는 방식', [['merge', '깨끗하게'], ['fast', '빠르게'], ...(canApple() ? [['apple', '아이폰식']] : [])], camHow(), val => set('camHow', val)));
+      rows.push(h('p', { class: 'hint', text: { merge: '소리 없이 6장을 찍어 한 장으로 합칩니다. 어두운 곳의 자글자글함이 줄어듭니다. 저장까지 몇 초 걸립니다.', fast: '소리 없이 가장 또렷한 한 장만 저장합니다.',
+        apple: '아이폰의 사진 처리를 씁니다. 화질은 가장 좋을 수 있지만 찰칵 소리가 날 수 있습니다. 조용한 곳에서 쓰기 전에 먼저 시험해 보세요.' }[camHow()] + (cam.last ? `\n방금 찍은 사진: ${cam.last}` : '') }));
       rows.push(seg('비율', [['4:3', '4:3'], ['16:9', '16:9'], ['1:1', '1:1']], c.camRatio || '4:3', val => set('camRatio', val)));
       rows.push(seg('색감', [['vivid', '기본 카메라처럼'], ['raw', '원본']], c.camLook || 'vivid', val => set('camLook', val)));
+      rows.push(seg('자동 보정', [[false, '끔'], [true, '켬']], !!c.camAuto, val => set('camAuto', val)));
+      if (c.camAuto) rows.push(h('p', { class: 'hint', text: '찍은 사진의 밝기·대비·색을 저절로 맞춰 저장합니다. 찍기 전 화면에는 보이지 않고, 저장된 사진에만 들어갑니다.' }));
       rows.push(seg('밝기', [[-2, '−2'], [-1, '−1'], [0, '0'], [1, '+1'], [2, '+2']], cam.bright || 0, val => { cam.bright = val; camInfo(); camSettings(); }));
     } else {
       rows.push(seg('화질', [[false, '1080p'], [true, '4K']], !!c.camQ4k, val => set('camQ4k', val, true)));
@@ -1193,7 +1205,6 @@
       rows.push(seg('렌즈', backs.map(d => [d.deviceId, short(d.label)]), cam.deviceId, async id => {
         if (cam.rec || id === cam.deviceId) return;
         if (!await startCam(id) || !S) return;
-        S.cfg.camLabel = cam.label; saveCfg().catch(() => {});
         camInfo(); camSettings();
       }));
     }
@@ -1326,11 +1337,12 @@
       v.srcObject = st; v.onloadedmetadata = camInfo; v.onresize = camInfo;
       await v.play().catch(() => {});
       if (old()) { off(st); return false; }
-      $('cam').hidden = false; camInfo(); startView();
+      $('cam').hidden = false; cam.quiet = false; camInfo(); startView();
       return true;
     } catch (e) {
       if (old()) return false;
       stopCam(); $('cam').hidden = true; $('camSet').hidden = true;
+      if (cam.quiet) { toast('카메라를 열지 못해 보관함을 보여 줍니다'); return false; }
       await dlg({
         title: '카메라를 열 수 없습니다', cancel: null,
         text: e && e.name === 'NotAllowedError' ? '카메라 사용을 허용해야 합니다. 거절했다면 아이폰 설정에서 카메라 권한을 다시 켜 주세요.' : '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.'
@@ -1338,21 +1350,31 @@
       return false;
     } finally { if (!--cam.opening) shareDone(); }
   }
-  async function openCam() {
+  /* 카메라가 켜지기 전의 빈 화면(위아래 단추만) */
+  function camCover() {
+    cam.mode = 'photo'; cam.facing = 'environment'; cam.saved = cam.failed = 0; cam.devices = []; cam.label = ''; cam.canTorch = false; cam.lensKey = '';
+    $('camSet').hidden = true; $('cam').hidden = false; camInfo();
+  }
+  /* auto: 암호를 치고 들어와서 저절로 여는 것. 카메라를 못 열면 창을 띄우지 않고 보관함을 보여 준다. */
+  async function openCam(auto) {
     if (!S) return;
-    cam.saved = cam.failed = 0; cam.facing = 'environment'; cam.bright = 0;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      return dlg({ title: '카메라를 열 수 없습니다', text: '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.', cancel: null });
+    auto = auto === true; cam.quiet = auto;
+    if (!auto && $('cam').hidden) camCover();
+    cam.saved = cam.failed = 0; cam.facing = 'environment'; cam.bright = 0; cam.last = '';
+    if (marked() && !cam.pending) {
+      mark(false); S.cfg.camHow = 'fast'; saveCfg().catch(() => {});
+      toast('지난번에 사진을 합치다 앱이 꺼져서 "빠르게"로 바꿨습니다');
     }
-    // 지난번에 고른 렌즈를 처음부터 연다. 카메라를 두 번 여닫으면 버벅이기 때문이다.
-    // 고른 렌즈가 없으면 기본 후면 렌즈(광각)를 연다. 아이폰에 맡기면 "듀얼/트리플" 묶음 카메라가 열려
-    // 크기가 달라지고 옆 여백이 생겼었다(앞뒤 바꾸기를 하면 광각이 열려서 고쳐졌던 이유).
-    const want = S.cfg.camLabel, pick = list => {
-      const vs = list.filter(x => x.kind === 'videoinput' && x.deviceId);
-      return (want && vs.find(x => x.label === want)) || vs.find(x => lensKind(x.label) === 'wide') || null;
-    };
-    let dev = null;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      closeCam();
+      return auto ? undefined : dlg({ title: '카메라를 열 수 없습니다', text: '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.', cancel: null });
+    }
+    // 아이폰 카메라처럼 언제나 뒷면 기본 렌즈(1×, 광각)로 시작한다(2026-12-25 사용자 요청. 전에는 마지막에 쓴 렌즈로 열었다).
+    // 아이폰에 맡기면 "듀얼/트리플" 묶음 카메라가 열려 크기가 달라지고 옆 여백이 생겼었다.
+    const pick = list => list.find(x => x.kind === 'videoinput' && x.deviceId && lensKind(x.label) === 'wide') || null;
+    let dev = null; const tok = cam.tok;
     try { const d = pick(await navigator.mediaDevices.enumerateDevices()); if (d) dev = d.deviceId; } catch { /* 이름을 아직 모름 */ }
+    if (cam.tok !== tok || !S) return;   // 그 사이에 "보관함"을 눌렀거나 잠겼다
     if (!await startCam(dev)) return;
     if (!dev) {   // 이름을 몰랐던 처음 한 번만 다시 연다
       const d = pick(cam.devices);
@@ -1405,21 +1427,80 @@
       g.putImageData(img, 0, y);
     }
   }
+  /* 찍는 방식(cfg.camHow): merge=무음, 여러 장 합치기(기본) · fast=무음, 가장 또렷한 한 장 · apple=아이폰의 사진 기능(takePhoto, 사파리 18.4부터. 소리가 날 수 있음)
+     합치다가 메모리가 모자라 앱이 꺼지면 표시(b)가 남는다. 그러면 다음에 카메라를 열 때 fast 로 바꿔서 거듭 꺼지지 않게 한다. */
+  const canApple = () => !!(window.ImageCapture && ImageCapture.prototype.takePhoto);
+  const camHow = () => { const w = camCfg().camHow || 'merge'; return w === 'apple' && !canApple() ? 'merge' : w; };
+  const mark = on => { try { if (on) localStorage.setItem('b', '1'); else localStorage.removeItem('b'); } catch { /* 없어도 된다 */ } };
+  const marked = () => { try { return localStorage.getItem('b') === '1'; } catch { return false; } };
+  /* 잇따른 장면 6개를 모은다. 하나도 못 모으면 null. */
+  async function grabMany(v) {
+    const w = v.videoWidth, hh = v.videoHeight, cr = cropOf(w, hh), st = cam.stream, N = 6;
+    const s = Burst.start(cr.w, cr.h, { sx: cr.sx, sy: cr.sy, crop: true, maxFrames: N });
+    let n = 0;
+    try {
+      for (let i = 0; i < N + 2 && n < N; i++) {
+        if (i) await nextFrame(v);
+        if (cam.stream !== st || v.videoWidth !== w || v.videoHeight !== hh) break;
+        if (await s.add(v)) n++;
+      }
+    } catch { /* 모은 것까지만 쓴다 */ }
+    if (n) return s;
+    s.cancel(); return null;
+  }
+  /* 아이폰의 사진 기능으로 찍는다. 실패하거나 까만 사진이 나오면(사파리의 알려진 문제) null → 원래 방식으로 찍는다. */
+  async function grabApple() {
+    const t = cam.stream && cam.stream.getVideoTracks()[0];
+    if (!t) return null;
+    let img = null, url = '';
+    try {
+      const ic = new ImageCapture(t), c = await ic.getPhotoCapabilities().catch(() => null), o = {};
+      if (c && c.imageWidth && c.imageWidth.max && c.imageHeight && c.imageHeight.max) { o.imageWidth = c.imageWidth.max; o.imageHeight = c.imageHeight.max; }   // 안 적으면 가장 작은 크기로 찍힌다
+      const blob = await Promise.race([ic.takePhoto(o), new Promise((_, no) => setTimeout(() => no(new Error('시간 초과')), 8000))]);
+      if (!blob || !blob.size) return null;
+      url = URL.createObjectURL(blob); img = new Image(); img.src = url; await img.decode();
+      const W = img.naturalWidth, H = img.naturalHeight, cr = cropOf(W, H);
+      const eye = document.createElement('canvas'); eye.width = eye.height = 16;
+      const eg = eye.getContext('2d', { willReadFrequently: true }), light = src => { eg.drawImage(src, 0, 0, 16, 16); const d = eg.getImageData(0, 0, 16, 16).data; let m = 0; for (let i = 0; i < d.length; i += 4) m += d[i] + d[i + 1] + d[i + 2]; return m / 768; };
+      if (light(img) < 3 && light($('camVideo')) > 10) return null;
+      const out = document.createElement('canvas'); out.width = cr.w; out.height = cr.h;
+      out.getContext('2d').drawImage(img, cr.sx, cr.sy, cr.w, cr.h, 0, 0, cr.w, cr.h);
+      return { c: out, blob: cr.w === W && cr.h === H && /jpeg/.test(blob.type) ? blob : null };
+    } catch { return null; }
+    finally { if (img) img.removeAttribute('src'); if (url) URL.revokeObjectURL(url); }
+  }
   async function shoot() {
     const v = $('camVideo'), me = S, cv = $('camView');
     if (!me || !cam.stream || !v.videoWidth || cam.grabbing || cam.pending >= maxPending()) return;
     cam.grabbing = true; cam.pending++; camInfo();
     cv.classList.add('blink'); setTimeout(() => cv.classList.remove('blink'), 90);
-    const d = new Date(), contrast = lookOn() ? LOOK.c : 1, bright = brightOf(), look = contrast !== 1 || bright !== 1;
-    let c = null;
-    try { c = await grabBest(v); } catch { /* 아래에서 실패로 센다 */ }
+    const d = new Date(), contrast = lookOn() ? LOOK.c : 1, bright = brightOf(), auto = !!camCfg().camAuto;
+    // 앞 사진을 아직 합치고 있으면 이번 것은 한 장으로 빨리 찍는다(연달아 찍을 때 기다리지 않게, 메모리도 아끼게)
+    const how = camHow() === 'merge' && (cam.pending > 1 || typeof Burst === 'undefined') ? 'fast' : camHow();
+    let c = null, many = null, apple = null; const t0 = performance.now();
+    try {
+      if (how === 'apple') { apple = await grabApple(); if (apple) c = apple.c; }
+      else if (how === 'merge') { mark(true); many = cam.burst = await grabMany(v); if (!many) mark(false); else if (S !== me) many.hurry(); }
+      if (!c && !many) c = await grabBest(v);
+    } catch { /* 아래에서 실패로 센다 */ }
     cam.grabbing = false;
-    if (!c) { cam.pending--; cam.failed++; return camInfo(); }
+    if (!c && !many) { mark(false); cam.pending--; cam.failed++; return camInfo(); }
     camInfo();
     cam.queue = cam.queue.then(async () => {
       try {
-        if (look) applyLook(c, contrast, bright);
-        const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
+        if (many) {
+          c = await many.finish();
+          const n = many.info; mark(false); if (cam.burst === many) cam.burst = null;
+          if (!c) throw new Error('그림을 만들지 못함');
+          cam.last = n.method === 'single' ? '한 장으로 저장' + (n.reason ? ` (${n.reason})` : '') : `${n.used}장을 합쳐서 저장`;
+        } else cam.last = apple ? '아이폰 사진 기능으로 저장' : how === 'apple' ? '아이폰 사진 기능이 안 돼서 한 장으로 저장' : '한 장으로 저장';
+        cam.last += ` · ${c.width}×${c.height} · ${((performance.now() - t0) / 1000).toFixed(1)}초`;
+        // 아이폰 사진 기능으로 찍은 것은 색이 이미 기본 카메라 색이라 대비는 넣지 않는다
+        // 자동 보정을 켰으면 그것이 대비까지 맞추므로 여기서 또 넣지 않는다
+        const fix = auto && typeof Editor !== 'undefined' && Editor.auto, k = apple || fix ? 1 : contrast, change = fix || k !== 1 || bright !== 1;
+        if (fix) await Editor.auto(c).catch(() => {});
+        if (k !== 1 || bright !== 1) applyLook(c, k, bright);
+        const blob = apple && apple.blob && !change ? apple.blob : await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
         const th = await shrink(c, c.width, c.height);
         const meta = { kind: 'image', name: stampName('IMG', 'jpg', d), type: 'image/jpeg', added: d.getTime(), folder: view.folder || '', w: c.width, h: c.height };
         c.width = c.height = 0;
@@ -1431,7 +1512,7 @@
         if (S === me && $('cam').hidden) render();
         else if (S === me) setCamLast(id);
       } catch (e) { if (e.name !== 'AbortError') cam.failed++; }
-      finally { cam.pending--; camInfo(); if (S !== me) lateSaved(); }
+      finally { if (c) c.width = c.height = 0; cam.pending--; camInfo(); if (S !== me) lateSaved(); }
     });
   }
   /* 잠긴 뒤에 저장이 끝난 것이 있으면: 다시 열려 있으면 목록을 새로 읽고, 잠겨 있으면 미뤄 둔 새 판을 적용한다. */
@@ -1516,8 +1597,7 @@
     const L = lensSet();
     if (cam.facing === 'user') {
       cam.facing = 'environment';
-      const want = S.cfg.camLabel && cam.devices.find(d => d.label === S.cfg.camLabel);
-      await startCam((want || L.wide || L.ultra || L.tele || {}).deviceId || null);
+      await startCam((L.wide || L.ultra || L.tele || {}).deviceId || null);
     } else {
       cam.facing = 'user';
       await startCam(L.front ? L.front.deviceId : null);
@@ -2107,6 +2187,78 @@
     render(); if (V) vHeadText(V, it);
     toast(f ? `"${f}" 앨범에 넣었습니다` : '앨범에서 뺐습니다');
   };
+  /* ----- 사진 도구: 편집(editor.js) · 문서 스캔(scan.js) · 그리기와 가리기(markup.js) -----
+     원본은 절대 바꾸지 않는다. 결과는 새 사진(또는 PDF 파일)으로 원본 바로 옆에 넣는다. */
+  const tools = () => [typeof Editor !== 'undefined' && Editor, typeof Scan !== 'undefined' && Scan, typeof Markup !== 'undefined' && Markup].filter(Boolean);
+  const TOOL_MAX = 120 * 1048576;
+  async function runTool(tool, its, tag) {
+    if (!S || job || !its.length) return;
+    const me = S, v = V, it0 = its[0], total = its.reduce((a, i) => a + (i.size || 0), 0);
+    if (total > TOOL_MAX) return dlg({ title: '너무 큽니다', text: `한 번에 ${sizeText(TOOL_MAX)}까지 됩니다. 고른 것은 ${sizeText(total)}입니다. 나눠서 해 주세요.`, cancel: null });
+    let bad = false;
+    const blobs = await withJob(async j => {
+      const out = [];
+      setProg('사진을 여는 중', 0);
+      try { for (let n = 0; n < its.length; n++) out.push(await Store.readBlob(me.key, its[n].id, its[n], p => setProg(null, (n + p) / its.length), () => j.stop)); }
+      catch { bad = !j.stop; return null; }
+      return out;
+    });
+    if (S !== me) return;
+    if (!blobs) return bad ? dlg({ title: '사진을 열 수 없습니다', text: '설정 → 보관함 점검으로 확인해 보세요.', cancel: null }) : undefined;
+    if (v && V === v) { v.tok++; freeView(); v.pg = []; }   // 도구를 쓰는 동안 뒤의 큰 사진은 메모리에서 내린다
+    const back = () => { if (V && V === v) showItem(); };
+    let r = null;
+    try { r = tool === Scan ? await tool.open({ blobs, name: it0.name || '' }) : await tool.open({ blob: blobs[0], name: it0.name || '' }); }
+    catch { if (S === me) { back(); dlg({ title: '도구를 열 수 없습니다', text: '이 사진 형식은 고칠 수 없습니다.', cancel: null }); } return; }
+    if (S !== me) return;
+    if (!r) return back();
+    const base = (it0.name || '사진').replace(/\.\w{2,5}$/, ''), pdf = r.kind === 'pdf', outs = pdf ? [r.blob] : r.blobs || [r.blob], made = [];
+    const err = await withJob(async () => {
+      try {
+        for (let n = 0; n < outs.length; n++) {
+          setProg(outs.length > 1 ? `저장하는 중 ${n + 1} / ${outs.length}` : '저장하는 중', 0);
+          const src = its[Math.min(n, its.length - 1)], name = `${base}_${tag}${outs.length > 1 ? n + 1 : ''}.${pdf ? 'pdf' : 'jpg'}`;
+          const th = pdf ? null : await thumbImage(outs[n]).catch(() => null);
+          const meta = pdf ? { kind: 'file', name, type: 'application/pdf', added: Date.now(), folder: it0.folder || '' }
+            : { kind: 'image', name, type: 'image/jpeg', added: (its.length === outs.length ? src : it0).added + 1, folder: src.folder || '', w: th ? th.extra.w : 0, h: th ? th.extra.h : 0 };
+          const id = await Store.addFile(me.key, outs[n], meta, th && th.bytes, p => setProg(null, p), () => false);
+          const x = { id, ...meta, size: outs[n].size, chunks: Math.ceil(outs[n].size / Store.CHUNK) };
+          me.items.push(x); made.push(x);
+        }
+      } catch (e) { return e; }
+      return null;
+    });
+    me.items.sort((a, b) => b.added - a.added);
+    if (S !== me) { if (made.length) lateSaved(); return; }
+    if (made.length) view.sel = null;
+    render();
+    if (V && V === v) {   // 만든 사진을 바로 보여 준다
+      const at = v.list.indexOf(it0);
+      if (made.length && !pdf && at >= 0) { v.list = [...v.list.slice(0, at), ...made, ...v.list.slice(at)]; v.i = at; }
+      showItem();
+    }
+    if (err) return dlg({ title: '저장하지 못했습니다', cancel: null, text: err.name === 'QuotaExceededError' ? '아이폰 저장 공간이 부족합니다. 원본은 그대로 있습니다.' : '저장하는 중에 문제가 생겼습니다. 원본은 그대로 있습니다.' });
+    toast(pdf ? 'PDF 파일로 저장했습니다. "파일"에 있습니다' : tag === '그림' ? '새 사진으로 저장했습니다. 원본에는 가린 내용이 그대로 있습니다' : '새 사진으로 저장했습니다. 원본은 그대로 있습니다');
+  }
+  $('vEdit').onclick = () => {
+    settle();
+    if (!V || !S) return;
+    const it = V.list[V.i];
+    if (it.kind !== 'image') return toast('사진만 편집할 수 있습니다');
+    sheet(isGif(it) ? 'GIF는 첫 장면만 사진으로 만들어집니다' : '', [
+      ['편집 (자르기 · 밝기 · 색 · 필터)', () => runTool(Editor, [it], '편집')],
+      ['문서 스캔 (반듯하게 펴기 · PDF)', () => runTool(Scan, [it], '스캔')],
+      ['그리기 · 글자 · 모자이크', () => runTool(Markup, [it], '그림')]
+    ]);
+  };
+  $('selScan').onclick = () => {
+    if (!view.sel || !view.sel.size || job || !S) return;
+    const its = S.items.filter(it => view.sel.has(it.id) && it.kind === 'image').reverse();   // 먼저 찍은 것이 1쪽
+    if (!its.length) return dlg({ title: '사진을 골라 주세요', text: '문서 스캔은 사진만 됩니다.', cancel: null });
+    if (its.length > 30) return dlg({ title: '너무 많습니다', text: '한 번에 30장까지 됩니다.', cancel: null });
+    if (its.length < view.sel.size) toast(`사진이 아닌 ${view.sel.size - its.length}개는 빼고 엽니다`);
+    runTool(Scan, its, '스캔');
+  };
   $('vDel').onclick = () => { settle(); if (V && S) deleteCurrent(V.list[V.i]); };
   $('vSave').onclick = () => {
     settle();
@@ -2175,6 +2327,7 @@
     ['백업 파일 만들기', backup],
     ['백업 파일에서 되살리기', () => openPicker('inRestore')],
     ['보관함 점검 (전부 제대로 들어 있는지)', checkVault],
+    [`비번 치면 먼저 나오는 화면: ${S.cfg.first === 'album' ? '보관함' : '카메라'}`, setFirst],
     ['저장 공간 보기', showSpace]
   ]);
   async function changePass() {
@@ -2204,6 +2357,9 @@
       await saveCfg();
       await dlg({ title: '가짜 암호를 정했습니다', cancel: null });
     } catch (e) { await dlg({ title: '정하지 못했습니다', text: e.message, cancel: null }); }
+  }
+  function setFirst() {
+    sheet('비번을 치면 무엇이 먼저 나올까요?', [['카메라', 'cam'], ['보관함', 'album']].map(([t, v]) => [t, async () => { S.cfg.first = v; await saveCfg(); toast(`다음부터 ${t}${v === 'cam' ? '가' : '이'} 먼저 나옵니다`); }]));
   }
   function setIdle() {
     sheet('안 만지면 몇 분 뒤에 잠글까요?', [1, 3, 10].map(m => [`${m}분`, async () => { S.cfg.idle = m; await saveCfg(); }]));
@@ -2334,7 +2490,7 @@
     try {
       await Store.create(code);
       hasVault = true;
-      await enter(await Store.unlock(code));
+      await enter(await Store.unlock(code), true);
       await dlg({
         title: '만들었습니다', cancel: null,
         text: '다음부터는 계산기가 먼저 나옵니다. 암호를 누르고 = 를 누르면 열립니다.\n\n다른 앱으로 나가거나 화면을 끄면 바로 잠깁니다.\n\n아이폰을 바꾸거나 이 아이콘을 지우면 안의 자료도 사라집니다. "설정 → 백업 파일 만들기"를 가끔 해 두세요.'
