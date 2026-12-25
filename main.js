@@ -166,7 +166,7 @@
     if (C.ask) { C.ask.back = hasVault ? 'calc' : 'setup'; endAsk(null); }
     resetCalc();
     if (hasVault) show('calc');
-    if (reloadWhenLocked) { reloadWhenLocked = false; location.reload(); }
+    if (reloadWhenLocked && !(pip && pip.on)) { reloadWhenLocked = false; location.reload(); }
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (!picker) lock(); }
@@ -202,9 +202,9 @@
   const filtered = () => S.items.filter(it => kindOk(it) && (view.page !== 'folder' || (it.folder || '') === view.folder));
   /* 앨범 이름 목록: 비어 있는 앨범도 남도록 설정(cfg.albums)에 함께 적어 둔다 */
   const folders = () => [...new Set([...(S.cfg.albums || []), ...S.items.map(i => i.folder).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'ko'));
-  async function addAlbumName(name) {
-    const set = new Set(S.cfg.albums || []); if (set.has(name)) return;
-    set.add(name); S.cfg.albums = [...set]; await saveCfg();
+  async function addAlbumName(name, me = S) {
+    const set = new Set(me.cfg.albums || []); if (set.has(name)) return;
+    set.add(name); me.cfg.albums = [...set]; await saveCfg(me);
   }
   const io = new IntersectionObserver(es => {
     for (const e of es) if (e.isIntersecting) { io.unobserve(e.target); loadThumb(e.target); }
@@ -313,7 +313,12 @@
     const all = filtered().length;
     $('selAll').textContent = n && n === all ? '선택 해제' : '모두 선택';
   }
-  $('tabs').onclick = e => { const k = e.target.dataset.k; if (k) { view.kind = k; render(); $('grid').scrollTop = 0; } };
+  $('tabs').onclick = e => {
+    const k = e.target.dataset.k; if (!k) return;
+    view.kind = k;
+    if (view.sel) view.sel = new Set();   // 안 보이는 칸이 골라진 채 남아 함께 지워지지 않게
+    render(); $('grid').scrollTop = 0;
+  };
   $('tabbar').onclick = e => {
     const b = e.target.closest('button'); if (!b || !S) return;
     view.page = b.dataset.p; view.folder = ''; view.sel = null; render();
@@ -349,15 +354,17 @@
         if (!r || S !== me) return;
         const name = r.n.trim().slice(0, 40);
         if (!name || name === old) return;
-        for (const it of me.items) if (it.folder === old) { it.folder = name; await saveMeta(it); }
-        me.cfg.albums = [...new Set([...(me.cfg.albums || []).filter(a => a !== old), name])]; await saveCfg();
+        me.cfg.albums = [...new Set([...(me.cfg.albums || []).filter(a => a !== old), name])]; await saveCfg(me);
+        for (const it of me.items) if (it.folder === old) { it.folder = name; await saveMeta(it, me); }
+        if (S !== me) return;
         view.folder = name; render();
       }],
       ['앨범 지우기 (안의 사진은 보관함에 남음)', async () => {
         const me = S;
         if (!await dlg({ title: `"${old}" 앨범을 지울까요?`, text: '앨범만 없어지고, 안에 있던 사진·영상은 보관함에 그대로 남습니다.', ok: '앨범 지우기' }) || S !== me) return;
-        for (const it of me.items) if (it.folder === old) { it.folder = ''; await saveMeta(it); }
-        me.cfg.albums = (me.cfg.albums || []).filter(a => a !== old); await saveCfg();
+        for (const it of me.items) if (it.folder === old) { it.folder = ''; await saveMeta(it, me); }
+        me.cfg.albums = (me.cfg.albums || []).filter(a => a !== old); await saveCfg(me);
+        if (S !== me) return;
         view.page = 'albums'; view.folder = ''; render();
       }, 'danger']
     ]);
@@ -497,11 +504,12 @@
     g.addEventListener('pointercancel', end);
     g.addEventListener('touchmove', e => { if (d && d.on) e.preventDefault(); }, { passive: false });
   }
-  const saveMeta = it => { const { id, ...m } = it; return Store.putMeta(S.key, id, m); };
-  async function saveCfg() {
-    if (!S.cfgId) S.cfgId = Store.newId();
-    const { id, ...m } = S.cfg;
-    await Store.putMeta(S.key, S.cfgId, { ...m, kind: 'cfg' });
+  // me: 작업을 시작할 때의 보관함. 도중에 잠겨도 그 보관함 열쇠로 끝까지 저장해서 반쯤 바뀐 채 남지 않게 한다.
+  const saveMeta = (it, me = S) => { const { id, ...m } = it; return Store.putMeta(me.key, id, m); };
+  async function saveCfg(me = S) {
+    if (!me.cfgId) me.cfgId = Store.newId();
+    const { id, ...m } = me.cfg;
+    await Store.putMeta(me.key, me.cfgId, { ...m, kind: 'cfg' });
   }
   async function removeItems(ids) {
     const me = S;
@@ -536,8 +544,9 @@
     const me = S, ids = [...view.sel];
     const f = await askFolder(view.page === 'folder' ? view.folder : '');
     if (f === null || S !== me) return;
-    for (const it of me.items) if (ids.includes(it.id)) { it.folder = f; await saveMeta(it); }
-    if (f) await addAlbumName(f);
+    if (f) await addAlbumName(f, me);
+    for (const it of me.items) if (ids.includes(it.id)) { it.folder = f; await saveMeta(it, me); }
+    if (S !== me) return;
     view.sel = null; render();
     toast(f ? `${ids.length}개를 "${f}" 앨범에 넣었습니다` : `${ids.length}개를 앨범에서 뺐습니다`);
   };
@@ -911,7 +920,8 @@
       const short = l => (l || '').replace(/후면|카메라|back|camera/gi, '').trim() || l || '렌즈';
       rows.push(seg('렌즈', backs.map(d => [d.deviceId, short(d.label)]), cam.deviceId, async id => {
         if (cam.rec || id === cam.deviceId) return;
-        if (await startCam(id) && S) { S.cfg.camLabel = cam.label; saveCfg().catch(() => {}); }
+        if (!await startCam(id) || !S) return;
+        S.cfg.camLabel = cam.label; saveCfg().catch(() => {});
         camInfo(); camSettings();
       }));
     }
@@ -985,7 +995,8 @@
   async function tune(track) {
     let best = area(track), bestRes = PHOTO_RES[0];
     if (!best || best >= 11e6) return;
-    for (const r of PHOTO_RES.slice(1)) {
+    // 4:3 크기만 시도한다. 16:9(3840×2160)를 고르면 화면 옆에 여백이 생기고 4:3 사진이 잘려 작아진다.
+    for (const r of PHOTO_RES.slice(1).filter(x => Math.abs(x[0] / x[1] - 4 / 3) < 0.01)) {
       if (r[0] * r[1] <= best) break;
       try { await track.applyConstraints({ width: { ideal: r[0] }, height: { ideal: r[1] } }); } catch { continue; }
       const a = area(track);
@@ -1042,7 +1053,7 @@
       $('cam').hidden = false; camInfo(); startView();
       return true;
     } catch (e) {
-      stopCam(); $('cam').hidden = true;
+      stopCam(); $('cam').hidden = true; $('camSet').hidden = true;
       await dlg({
         title: '카메라를 열 수 없습니다', cancel: null,
         text: e && e.name === 'NotAllowedError' ? '카메라 사용을 허용해야 합니다. 거절했다면 아이폰 설정에서 카메라 권한을 다시 켜 주세요.' : '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.'
@@ -1057,15 +1068,18 @@
       return dlg({ title: '카메라를 열 수 없습니다', text: '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.', cancel: null });
     }
     // 지난번에 고른 렌즈를 처음부터 연다. 카메라를 두 번 여닫으면 버벅이기 때문이다.
-    const want = S.cfg.camLabel;
+    // 고른 렌즈가 없으면 기본 후면 렌즈(광각)를 연다. 아이폰에 맡기면 "듀얼/트리플" 묶음 카메라가 열려
+    // 크기가 달라지고 옆 여백이 생겼었다(앞뒤 바꾸기를 하면 광각이 열려서 고쳐졌던 이유).
+    const want = S.cfg.camLabel, pick = list => {
+      const vs = list.filter(x => x.kind === 'videoinput' && x.deviceId);
+      return (want && vs.find(x => x.label === want)) || vs.find(x => lensKind(x.label) === 'wide') || null;
+    };
     let dev = null;
-    if (want) {
-      try { const d = (await navigator.mediaDevices.enumerateDevices()).find(x => x.kind === 'videoinput' && x.label === want); if (d) dev = d.deviceId; } catch { /* 이름을 아직 모름 */ }
-    }
+    try { const d = pick(await navigator.mediaDevices.enumerateDevices()); if (d) dev = d.deviceId; } catch { /* 이름을 아직 모름 */ }
     if (!await startCam(dev)) return;
-    if (!dev && want && cam.label !== want) {   // 이름을 몰랐던 처음 한 번만 다시 연다
-      const d = cam.devices.find(x => x.label === want);
-      if (d && !await startCam(d.deviceId)) return;
+    if (!dev) {   // 이름을 몰랐던 처음 한 번만 다시 연다
+      const d = pick(cam.devices);
+      if (d && d.deviceId !== cam.deviceId && !await startCam(d.deviceId)) return;
     }
     setCamLast(latestShot());
   }
@@ -1106,7 +1120,8 @@
   function applyLook(c, contrast, bright) {
     const g = c.getContext('2d'), W = c.width, H = c.height;
     const lut = new Uint8ClampedArray(256);
-    for (let i = 0; i < 256; i++) lut[i] = ((i / 255 - 0.5) * contrast + 0.5) * bright * 255;
+    // CSS 처럼 대비 다음에 한 번 0~1 로 자르고 밝기를 곱한다(밝기를 낮출 때 흰 부분이 미리보기와 같게)
+    for (let i = 0; i < 256; i++) lut[i] = Math.min(1, Math.max(0, (i / 255 - 0.5) * contrast + 0.5)) * bright * 255;
     for (let y = 0; y < H; y += 256) {
       const bh = Math.min(256, H - y), img = g.getImageData(0, y, W, bh), d = img.data;
       for (let p = 0; p < d.length; p += 4) { d[p] = lut[d[p]]; d[p + 1] = lut[d[p + 1]]; d[p + 2] = lut[d[p + 2]]; }
@@ -1322,12 +1337,27 @@
       v.pause(); v.removeAttribute('src'); v.load();
       if ($('stage').contains(v)) $('stage').replaceChildren();
       URL.revokeObjectURL(p.url);
+      if (reloadWhenLocked && !S) { reloadWhenLocked = false; location.reload(); }   // 작은 창 때문에 미뤄 둔 새 판 적용
+    }
+  }
+  async function startPip(v) {
+    try {
+      v.play().catch(() => {});
+      if (v.requestPictureInPicture && document.pictureInPictureEnabled) await v.requestPictureInPicture();
+      else if (v.webkitSetPresentationMode) v.webkitSetPresentationMode('picture-in-picture');
+      else throw new Error('없음');
+    } catch {
+      await dlg({ title: '작은 창으로 볼 수 없습니다', text: '이 기기에서는 작은 창 보기가 안 됩니다. 영상은 여기서 그대로 볼 수 있습니다.', cancel: null });
     }
   }
   $('vPip').onclick = async () => {
     if (!V || !S || job) return;
     const me = S, v0 = V, it = V.list[V.i];
     if (it.kind !== 'video') return;
+    if (pip && $('stage').contains(pip.el)) {   // 이미 풀어 둔 영상이면 다시 풀지 않는다
+      if (pip.on) return toast('이미 작은 창으로 보고 있습니다');
+      return startPip(pip.el);
+    }
     if (it.size > PIP_MAX) return dlg({ title: '영상이 너무 큽니다', text: `숏폼(작은 창)은 ${sizeText(PIP_MAX)}까지 됩니다. 이 영상은 ${sizeText(it.size)}입니다.`, cancel: null });
     const old = $('stage').querySelector('video'), at = old ? old.currentTime : 0;
     if (old) old.pause();
@@ -1348,20 +1378,14 @@
     $('stage').replaceChildren(v); v.src = url;
     await new Promise(r => { if (v.readyState >= 1) return r(); v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 6000); });
     try { if (at) v.currentTime = at; } catch { /* 처음부터 */ }
+    if (S !== me || !pip || pip.el !== v) return;   // 기다리는 사이에 잠겼으면 계산기 위에 창을 띄우지 않는다
     // 작은 창은 단추를 누른 그 순간에만 열 수 있어서, 다 푼 다음 한 번 더 누르게 한다
     const go = await dlg({
       title: '숏폼 준비 완료', ok: '작은 창으로 보기',
       text: '작은 창은 화면 구석으로 밀거나 크기를 바꿀 수 있고, 앱을 나가도 계속 나옵니다.\n\n보관함은 평소처럼 바로 잠기고, 이 영상 하나만 작은 창에 남습니다. 작은 창을 닫으면 이 영상도 지워집니다.'
     });
     if (!go || pip === null || pip.el !== v) return;
-    try {
-      v.play().catch(() => {});
-      if (v.requestPictureInPicture && document.pictureInPictureEnabled) await v.requestPictureInPicture();
-      else if (v.webkitSetPresentationMode) v.webkitSetPresentationMode('picture-in-picture');
-      else throw new Error('없음');
-    } catch {
-      await dlg({ title: '작은 창으로 볼 수 없습니다', text: '이 기기에서는 작은 창 보기가 안 됩니다. 영상은 여기서 그대로 볼 수 있습니다.', cancel: null });
-    }
+    await startPip(v);
   };
   function fitImage() {
     const img = $('stage').querySelector('img');
@@ -1463,7 +1487,8 @@
     if (!V || !S) return;
     const me = S, it = V.list[V.i], f = await askFolder(it.folder);
     if (f === null || S !== me) return;
-    it.folder = f; await saveMeta(it); if (f) await addAlbumName(f);
+    it.folder = f; await saveMeta(it, me); if (f) await addAlbumName(f, me);
+    if (S !== me) return;
     render(); if (V) $('vTitle').textContent = titleOf(V, it);
     toast(f ? `"${f}" 앨범에 넣었습니다` : '앨범에서 뺐습니다');
   };
@@ -1672,7 +1697,7 @@
       const hadOld = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (!hadOld) return;
-        if (!S && !C.ask && !job && !picker) location.reload(); else reloadWhenLocked = true;
+        if (!S && !C.ask && !job && !picker && !(pip && pip.on)) location.reload(); else reloadWhenLocked = true;
       });
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
