@@ -24,7 +24,7 @@
   let lastTouch = Date.now();
   let unlocking = false;
   let reloadWhenLocked = false;
-  const view = { kind: 'all', folder: '', sel: null, q: '' };
+  const view = { page: 'all', kind: 'all', folder: '', sel: null };
   const isGif = it => it.kind === 'image' && (/gif/i.test(it.type || '') || /\.gif$/i.test(it.name || ''));
   const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   function dayLabel(t) {
@@ -144,7 +144,7 @@
     await Store.sweep().catch(() => {});
     await reload(me);
     if (S !== me) return;
-    view.kind = 'all'; view.folder = ''; view.sel = null; view.q = '';
+    view.page = 'all'; view.kind = 'all'; view.folder = ''; view.sel = null;
     resetCalc(); show('album'); render();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   }
@@ -162,7 +162,7 @@
     S = null; view.sel = null;
     closeViewer(); closeSheet(); closeDlg(null); closeCam();
     $('prog').hidden = true;
-    $('grid').replaceChildren();
+    $('grid').replaceChildren(); $('albums').replaceChildren();
     if (C.ask) { C.ask.back = hasVault ? 'calc' : 'setup'; endAsk(null); }
     resetCalc();
     if (hasVault) show('calc');
@@ -194,30 +194,35 @@
     });
   }
 
-  /* ================= 목록 ================= */
+  /* ================= 목록 =================
+     page: all(보관함 전체) | albums(앨범 목록) | folder(앨범 하나 안)  — 앨범 = 항목의 folder 이름 */
   const kindOk = it => view.kind === 'all' || (view.kind === 'gif' ? isGif(it)
     : view.kind === 'image' ? it.kind === 'image' && !isGif(it) : it.kind === view.kind);
-  const hay = it => [it.name, it.memo, it.title, it.text, it.folder, fullDay(it.added)].filter(Boolean).join('\n').toLowerCase();
-  const filtered = () => {
-    const q = view.q.trim().toLowerCase();
-    return S.items.filter(it => kindOk(it) && (!view.folder || (it.folder || '') === view.folder) && (!q || hay(it).includes(q)));
-  };
-  const folders = () => [...new Set(S.items.map(i => i.folder).filter(Boolean))].sort();
+  const filtered = () => S.items.filter(it => kindOk(it) && (view.page !== 'folder' || (it.folder || '') === view.folder));
+  /* 앨범 이름 목록: 비어 있는 앨범도 남도록 설정(cfg.albums)에 함께 적어 둔다 */
+  const folders = () => [...new Set([...(S.cfg.albums || []), ...S.items.map(i => i.folder).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'ko'));
+  async function addAlbumName(name) {
+    const set = new Set(S.cfg.albums || []); if (set.has(name)) return;
+    set.add(name); S.cfg.albums = [...set]; await saveCfg();
+  }
   const io = new IntersectionObserver(es => {
     for (const e of es) if (e.isIntersecting) { io.unobserve(e.target); loadThumb(e.target); }
   }, { root: $('grid'), rootMargin: '300px' });
-  async function loadThumb(t) {
-    const me = S, id = t.dataset.id;
-    if (!me) return;
+  async function thumbUrl(me, id) {
     let u = me.urls.get(id);
     if (!u) {
       const b = await Store.getThumb(me.key, id).catch(() => null);
-      if (!b || S !== me) return;
-      u = URL.createObjectURL(new Blob([b], { type: 'image/jpeg' }));
+      if (!b || S !== me) return null;
+      u = me.urls.get(id) || URL.createObjectURL(new Blob([b], { type: 'image/jpeg' }));
       me.urls.set(id, u);
     }
+    return u;
+  }
+  async function loadThumb(t) {
+    const me = S; if (!me) return;
+    const u = await thumbUrl(me, t.dataset.id);
     const img = t.querySelector('img');
-    if (img) img.src = u;
+    if (u && img) img.src = u;
   }
   function tile(it) {
     const t = h('button', { type: 'button', class: 'tile ' + it.kind, data: { id: it.id } });
@@ -232,14 +237,56 @@
     if (view.sel && view.sel.has(it.id)) t.classList.add('on');
     return t;
   }
+  const SVG = (paths, extra = '') => {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24');
+    for (const d of paths) { const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('d', d); s.append(p); }
+    if (extra) s.setAttribute('class', extra);
+    return s;
+  };
+  const ICON_ALBUM = ['M3.5 8.5h17v11h-17z', 'M6 5.5h12'];
+  const ICON_PLUS = ['M12 6v12M6 12h12'];
+  /* 앨범 칸: 가장 최근 사진이 표지 */
+  function albumCard(name) {
+    const its = S.items.filter(i => (i.folder || '') === name);
+    const cover = its.find(i => i.kind === 'image' || i.kind === 'video');
+    const img = h('img', { alt: '' });
+    const b = h('button', { type: 'button', class: 'alb', data: { name } },
+      h('span', { class: 'cv' }, cover ? img : SVG(ICON_ALBUM)), h('span', { class: 'nm', text: name }), h('span', { class: 'ct', text: its.length + '개' }));
+    if (cover) { const me = S; thumbUrl(me, cover.id).then(u => { if (u) img.src = u; }); }
+    return b;
+  }
+  function renderAlbums() {
+    const fs = folders();
+    const kids = [h('button', { type: 'button', class: 'alb new', data: { act: 'new' } },
+      h('span', { class: 'cv' }, SVG(ICON_PLUS)), h('span', { class: 'nm', text: '새 앨범' }), h('span', { class: 'ct', text: '\u00a0' }))];
+    for (const f of fs) kids.push(albumCard(f));
+    $('albums').replaceChildren(...kids);
+  }
   function render() {
     if (!S) return;
-    const fs = folders();
-    if (!fs.includes(view.folder)) view.folder = '';
-    $('fFolder').replaceChildren(h('option', { value: '', text: '모든 폴더' }), ...fs.map(f => h('option', { value: f, text: f })));
-    $('fFolder').value = view.folder;
+    const albums = view.page === 'albums', sel = !!view.sel;
+    if (view.page === 'folder' && !folders().includes(view.folder)) { view.page = 'albums'; view.folder = ''; }
+    // 위쪽 제목
+    $('title').textContent = sel ? (view.sel.size ? `${view.sel.size}개 선택됨` : '항목 선택') : albums ? '앨범' : view.page === 'folder' ? view.folder : '보관함';
+    $('bBack').hidden = sel || view.page !== 'folder';
+    $('selAll').hidden = !sel;
+    $('bAlbumMore').hidden = sel || view.page !== 'folder';
+    $('bSelect').hidden = albums;
+    $('bSelect').textContent = sel ? '취소' : '선택';
+    $('bMenu').hidden = sel;
+    $('tabs').hidden = albums;
     for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.k === view.kind);
+    for (const b of $('tabbar').children) b.classList.toggle('on', b.dataset.p === (view.page === 'folder' ? 'albums' : view.page));
+    $('tabbar').hidden = sel;
+    $('selBar').hidden = !sel;
+    $('bAdd').hidden = sel || albums;
+    $('grid').hidden = albums; $('albums').hidden = !albums;
     io.disconnect();
+    if (albums) {
+      renderAlbums();
+      $('sub').textContent = ''; $('empty').hidden = true; jumpUpdate();
+      return;
+    }
     const list = filtered(), kids = [];
     let last = '';
     for (const it of list) {   // 날짜가 바뀔 때마다 날짜 줄을 넣는다
@@ -248,28 +295,71 @@
       kids.push(tile(it));
     }
     $('grid').replaceChildren(...kids);
-    $('grid').classList.toggle('selecting', !!view.sel);
+    $('grid').classList.toggle('selecting', sel);
+    const nImg = list.filter(i => i.kind === 'image').length, nVid = list.filter(i => i.kind === 'video').length;
+    $('sub').textContent = sel || !list.length ? '' : [nImg && `사진 ${nImg}`, nVid && `영상 ${nVid}`, list.length - nImg - nVid && `기타 ${list.length - nImg - nVid}`].filter(Boolean).join(' · ');
     $('empty').hidden = list.length > 0;
-    $('empty').replaceChildren(...(view.q ? ['찾는 것이 없습니다.'] : ['아직 아무것도 없습니다.', h('br'), '아래 + 단추로 넣어 보세요.']));
-    $('qChip').hidden = !view.q;
-    $('qChip').textContent = `‘${view.q}’ 찾는 중  ✕`;
-    $('selBar').hidden = !view.sel;
-    $('bAdd').hidden = !!view.sel;
-    $('bSelect').textContent = view.sel ? '끝' : '선택';
-    if (view.sel) $('selCount').textContent = view.sel.size + '개 고름';
+    $('empty').replaceChildren(h('b', { text: view.page === 'folder' ? '빈 앨범' : '아직 아무것도 없습니다' }),
+      view.page === 'folder' ? '보관함에서 "선택" → "앨범에 넣기"로 넣거나, 아래 + 로 바로 넣으세요.' : '아래 + 단추로 넣어 보세요.');
+    updateSelBar();
     jumpUpdate();
   }
+  function updateSelBar() {
+    if (!view.sel) return;
+    const n = view.sel.size;
+    $('title').textContent = n ? `${n}개 선택됨` : '항목 선택';
+    for (const id of ['selSave', 'selMove', 'selDel']) $(id).disabled = !n;
+    const all = filtered().length;
+    $('selAll').textContent = n && n === all ? '선택 해제' : '모두 선택';
+  }
   $('tabs').onclick = e => { const k = e.target.dataset.k; if (k) { view.kind = k; render(); $('grid').scrollTop = 0; } };
-  $('qChip').onclick = () => { view.q = ''; render(); };
-  $('bFind').onclick = async () => {
+  $('tabbar').onclick = e => {
+    const b = e.target.closest('button'); if (!b || !S) return;
+    view.page = b.dataset.p; view.folder = ''; view.sel = null; render();
+    $('grid').scrollTop = 0; $('albums').scrollTop = 0;
+  };
+  $('bBack').onclick = () => { view.page = 'albums'; view.folder = ''; render(); };
+  $('albums').onclick = async e => {
+    const b = e.target.closest('.alb'); if (!b || !S) return;
+    if (b.dataset.act === 'new') {
+      const name = await newAlbum(); if (!name) return;
+      view.page = 'folder'; view.folder = name; view.kind = 'all'; render();
+      return;
+    }
+    view.page = 'folder'; view.folder = b.dataset.name; view.kind = 'all'; render(); $('grid').scrollTop = 0;
+  };
+  async function newAlbum() {
     const me = S;
-    const r = await dlg({
-      title: '찾기', ok: '찾기', text: '파일 이름, 설명, 메모 내용, 폴더 이름, 날짜(예: 12월 25일)로 찾습니다.',
-      fields: [{ key: 'q', label: '찾을 말', value: view.q }]
-    });
-    if (!r || S !== me) return;
-    view.q = r.q.trim().slice(0, 60);
-    render(); $('grid').scrollTop = 0;
+    const r = await dlg({ title: '새 앨범', text: '앨범 이름을 정해 주세요.', ok: '만들기', fields: [{ key: 'n', label: '예: 토익 문법', value: '' }] });
+    if (!r || S !== me) return null;
+    const name = r.n.trim().slice(0, 40);
+    if (!name) return null;
+    await addAlbumName(name);
+    return name;
+  }
+  /* 앨범 안에서 … 단추: 이름 바꾸기, 앨범 지우기(사진은 보관함에 남음) */
+  $('bAlbumMore').onclick = () => {
+    if (!S || view.page !== 'folder') return;
+    const old = view.folder;
+    sheet(old, [
+      ['이름 바꾸기', async () => {
+        const me = S;
+        const r = await dlg({ title: '앨범 이름 바꾸기', ok: '바꾸기', fields: [{ key: 'n', label: '새 이름', value: old }] });
+        if (!r || S !== me) return;
+        const name = r.n.trim().slice(0, 40);
+        if (!name || name === old) return;
+        for (const it of me.items) if (it.folder === old) { it.folder = name; await saveMeta(it); }
+        me.cfg.albums = [...new Set([...(me.cfg.albums || []).filter(a => a !== old), name])]; await saveCfg();
+        view.folder = name; render();
+      }],
+      ['앨범 지우기 (안의 사진은 보관함에 남음)', async () => {
+        const me = S;
+        if (!await dlg({ title: `"${old}" 앨범을 지울까요?`, text: '앨범만 없어지고, 안에 있던 사진·영상은 보관함에 그대로 남습니다.', ok: '앨범 지우기' }) || S !== me) return;
+        for (const it of me.items) if (it.folder === old) { it.folder = ''; await saveMeta(it); }
+        me.cfg.albums = (me.cfg.albums || []).filter(a => a !== old); await saveCfg();
+        view.page = 'albums'; view.folder = ''; render();
+      }, 'danger']
+    ]);
   };
 
   /* 오른쪽 빠른 이동 손잡이: 화면을 밀면 나타나고, 잡고 끌면 빠르게 넘어가며 날짜를 보여 준다. */
@@ -289,11 +379,11 @@
   }
   function jumpUpdate() {
     const g = $('grid'), jp = $('jump');
-    const can = !!S && !$('album').hidden && g.scrollHeight > g.clientHeight * 2;
+    const can = !!S && !$('album').hidden && !g.hidden && g.scrollHeight > g.clientHeight * 2;
     jp.hidden = !can;
     if (!can) return;
     jp.style.top = g.offsetTop + 6 + 'px';
-    jp.style.height = Math.max(KNOB + 20, g.clientHeight - 110) + 'px';
+    jp.style.height = Math.max(KNOB + 20, g.clientHeight - 30) + 'px';
     placeKnob();
   }
   $('grid').addEventListener('scroll', () => {
@@ -329,9 +419,14 @@
     knob.addEventListener('pointerup', end);
     knob.addEventListener('pointercancel', end);
   }
-  $('fFolder').onchange = e => { view.folder = e.target.value; render(); };
-  $('bLock').onclick = lock;
-  $('bSelect').onclick = $('selDone').onclick = () => { view.sel = view.sel ? null : new Set(); render(); };
+  $('bSelect').onclick = () => { view.sel = view.sel ? null : new Set(); render(); };
+  $('selAll').onclick = () => {
+    if (!view.sel) return;
+    const ids = filtered().map(i => i.id);
+    view.sel = view.sel.size === ids.length ? new Set() : new Set(ids);
+    for (const el of $('grid').querySelectorAll('.tile')) el.classList.toggle('on', view.sel.has(el.dataset.id));
+    updateSelBar();
+  };
   let dragged = false;
   $('grid').onclick = e => {
     if (dragged) { dragged = false; return; }
@@ -340,7 +435,7 @@
     const id = t.dataset.id;
     view.sel.has(id) ? view.sel.delete(id) : view.sel.add(id);
     t.classList.toggle('on');
-    $('selCount').textContent = view.sel.size + '개 고름';
+    updateSelBar();
   };
   /* 선택 중에 손가락을 옆으로 밀기 시작하면 쓸어서 고르기. 위아래로 밀기 시작하면 평소처럼 화면이 넘어간다.
      처음 누른 칸이 안 골라져 있었으면 지나간 칸을 고르고, 골라져 있었으면 지나간 칸을 뺀다.
@@ -360,7 +455,7 @@
       for (let i = Math.min(a, b); i <= Math.max(a, b); i++) { if (d.add) s.add(d.ids[i]); else s.delete(d.ids[i]); }
       view.sel = s;
       for (const el of g.querySelectorAll('.tile')) el.classList.toggle('on', s.has(el.dataset.id));
-      $('selCount').textContent = s.size + '개 고름';
+      updateSelBar();
     }
     function auto() {
       raf = 0;
@@ -415,20 +510,35 @@
       me.items = me.items.filter(x => x.id !== id);
     }
   }
-  async function askFolder(now) {
-    const r = await dlg({
-      title: '어느 폴더에 둘까요?', text: '새 이름을 쓰면 새 폴더가 생깁니다. 비워 두면 폴더에서 뺍니다.',
-      fields: [{ key: 'f', label: '폴더 이름', value: now || '' }], pick: folders()
+  /* 앨범 고르기 창: 앨범마다 표지와 개수를 보여 주고, 한 번 누르면 끝. 맨 위에 "새 앨범". 돌려주는 값: 앨범 이름, ''(앨범에서 빼기), null(취소) */
+  function askFolder(now) {
+    return new Promise(res => {
+      const me = S, p = h('div', { class: 'panel' }, h('h2', { text: '어느 앨범에 넣을까요?' }));
+      const done = v => { closeSheet(); res(v); };
+      p.append(h('button', { type: 'button', class: 'act', onclick: async () => { closeSheet(); res(await newAlbum()); } },
+        h('span', { class: 'ph' }, SVG(ICON_PLUS)), h('span', { class: 'tx', text: '새 앨범 만들기' })));
+      for (const f of folders()) {
+        const its = me.items.filter(i => (i.folder || '') === f), cover = its.find(i => i.kind === 'image' || i.kind === 'video');
+        const pic = cover ? h('img', { alt: '' }) : h('span', { class: 'ph' }, SVG(ICON_ALBUM));
+        if (cover) thumbUrl(me, cover.id).then(u => { if (u) pic.src = u; });
+        p.append(h('button', { type: 'button', class: 'act' + (f === now ? ' cur' : ''), onclick: () => done(f) },
+          pic, h('span', { class: 'tx' }, f, h('small', { text: its.length + '개' }))));
+      }
+      if (now) p.append(h('button', { type: 'button', class: 'act danger', text: `"${now}" 앨범에서 빼기`, onclick: () => done('') }));
+      p.append(h('button', { type: 'button', class: 'ghost', text: '취소', onclick: () => done(null) }));
+      $('sheet').replaceChildren(p); $('sheet').hidden = false;
+      $('sheet').onclick = e => { if (e.target === $('sheet')) done(null); };
     });
-    return r ? r.f.trim().slice(0, 40) : null;
   }
   $('selMove').onclick = async () => {
     if (!view.sel || !view.sel.size) return;
     const me = S, ids = [...view.sel];
-    const f = await askFolder('');
+    const f = await askFolder(view.page === 'folder' ? view.folder : '');
     if (f === null || S !== me) return;
     for (const it of me.items) if (ids.includes(it.id)) { it.folder = f; await saveMeta(it); }
+    if (f) await addAlbumName(f);
     view.sel = null; render();
+    toast(f ? `${ids.length}개를 "${f}" 앨범에 넣었습니다` : `${ids.length}개를 앨범에서 뺐습니다`);
   };
   $('selDel').onclick = async () => {
     if (!view.sel || !view.sel.size) return;
@@ -437,6 +547,60 @@
     await removeItems(ids);
     view.sel = null; render();
   };
+  /* 고른 사진·영상을 한꺼번에 풀어서 아이폰 공유 창으로 넘긴다. 공유 창에서 "이미지 저장"을 누르면 사진첩에 들어간다.
+     푸는 데 시간이 걸리면 공유 창이 막히므로(누른 직후에만 열 수 있음), 다 푼 다음 단추를 한 번 더 누르게 한다. */
+  const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/heic': 'heic', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' };
+  const fileName = it => { const n = it.name || ('calc-' + it.id.slice(0, 8)); return /\.\w{2,5}$/.test(n) ? n : n + '.' + (EXT[it.type] || 'bin'); };
+  $('selSave').onclick = () => {
+    if (!view.sel || !view.sel.size || job || !S) return;
+    const its = S.items.filter(it => view.sel.has(it.id) && (it.kind === 'image' || it.kind === 'video'));
+    if (!its.length) return dlg({ title: '사진이나 영상을 골라 주세요', text: '메모와 파일은 사진첩에 넣을 수 없습니다.', cancel: null });
+    sendToPhotos(its, view.sel.size - its.length, true);
+  };
+  async function sendToPhotos(its, skipped, fromSel) {
+    if (job || !S) return;
+    const me = S;
+    const total = its.reduce((a, it) => a + (it.size || 0), 0);
+    if (total > 1.5 * 1073741824) return dlg({ title: '한 번에 보내기에는 너무 큽니다', text: `고른 것이 ${sizeText(total)}입니다. 1.5GB보다 적게 나눠서 골라 주세요.`, cancel: null });
+    let files = null;
+    await withJob(async j => {
+      const out = [];
+      try {
+        for (let n = 0; n < its.length && !j.stop; n++) {
+          setProg(`${its.length}개 중 ${n + 1}번째를 꺼내는 중`, 0);
+          const b = await Store.readBlob(me.key, its[n].id, its[n], p => setProg(null, p), () => j.stop);
+          out.push(new File([b], fileName(its[n]), { type: its[n].type || b.type }));
+        }
+        if (!j.stop) files = out;
+      } catch { /* 그만두었거나 못 읽음 */ }
+    });
+    if (!files || S !== me) return;
+    const go = await dlg({
+      title: files.length > 1 ? `${files.length}개 준비 완료` : '준비 완료', ok: '사진첩에 저장',
+      text: '"사진첩에 저장"을 누르면 아이폰 공유 창이 뜹니다. 거기서 "이미지 저장"(영상이 섞여 있으면 "○개 항목 저장")을 누르세요.\n\n' +
+        '사진첩에 들어간 것은 암호가 풀린 상태라 누구나 볼 수 있습니다. 이 보관함 안의 것은 그대로 남습니다.' +
+        (skipped ? `\n\n메모·파일 ${skipped}개는 뺐습니다.` : '')
+    });
+    if (!go || S !== me) return;
+    const finish = () => { if (fromSel) { view.sel = null; render(); } };
+    if (touch && navigator.canShare && navigator.canShare({ files })) {
+      picker = true;
+      try { await navigator.share({ files }); finish(); }
+      catch (e) { if (e.name !== 'AbortError') await dlg({ title: '공유 창을 열지 못했습니다', text: '한 번에 너무 많이 골랐을 수 있습니다. 개수를 줄여서 다시 해 주세요.', cancel: null }); }
+      finally { picker = false; lastTouch = Date.now(); }
+    } else {
+      for (const f of files) await save(f, f.name);   // 컴퓨터에서는 파일로 내려받는다
+      finish();
+    }
+  }
+  /* 잠깐 떴다 사라지는 알림 */
+  let toastT = 0;
+  function toast(text) {
+    let t = $('toast');
+    if (!t) { t = h('div', { id: 'toast' }); document.body.append(t); }
+    t.textContent = text; t.classList.add('show');
+    clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2200);
+  }
 
   /* ================= 넣기 ================= */
   $('bAdd').onclick = () => sheet('무엇을 넣을까요?', [
@@ -545,9 +709,10 @@
      camQ4k camMic camGrid camTimer camLabel(마지막으로 고른 후면 렌즈 이름) */
   const PHOTO_RES = [[4032, 3024], [3840, 2160], [3264, 2448], [2592, 1944], [1920, 1440]];
   const LIGHT_RES = [1920, 1440];
-  /* style.css 의 #camVideo.vivid 와 같은 값. 2026-12-25 사용자가 보낸 사진 3쌍(기본 카메라 / 이 앱)의
-     같은 물체 색을 비교해 정했다: 대비 1.12 가 가장 가깝고, 채도를 올리면 오히려 멀어졌다. */
-  const LOOK = { c: 1.12, s: 1.0 };
+  /* "기본 카메라처럼"의 대비. 2026-12-25 사용자가 보낸 사진 3쌍(기본 카메라 / 이 앱)의 같은 물체 색을 비교해 정했다:
+     대비 1.12 가 가장 가깝고, 채도를 올리면 오히려 멀어졌다. 두 번째 사진 3쌍에서는 밝기가 사진마다 반대로 틀려서
+     고정값 대신 찍을 때 고르는 "밝기"(brightOf)를 넣었다. */
+  const LOOK = { c: 1.12 };
   const cam = {
     stream: null, mode: 'photo', facing: 'environment', deviceId: null, label: '', devices: [], zoom: null, z: 1,
     rec: null, grabbing: false, queue: Promise.resolve(), saved: 0, pending: 0, failed: 0,
@@ -566,8 +731,8 @@
   function lensKind(label) {
     const l = label || '';
     if (/전면|front|facetime|truedepth|user/i.test(l)) return 'front';
-    if (/초광각|ultra/i.test(l)) return 'ultra';
-    if (/망원|tele/i.test(l)) return 'tele';
+    if (/초광각|울트라|ultra/i.test(l)) return 'ultra';
+    if (/망원|텔레|tele/i.test(l)) return 'tele';
     if (/듀얼|트리플|dual|triple/i.test(l)) return 'multi';
     if (/후면|back|rear|environment/i.test(l)) return 'wide';
     return 'other';
@@ -586,19 +751,43 @@
     const w = vw >= vh ? l : s, hh = vw >= vh ? s : l;
     return { sx: (vw - w) >> 1, sy: (vh - hh) >> 1, w, h: hh };
   }
-  /* 격자와, 잘려 나갈 부분을 어둡게 가리는 틀을 실제 영상이 보이는 자리에 맞춘다. */
+  /* 미리보기 캔버스와, 격자·잘려 나갈 부분을 가리는 틀을 같은 자리에 놓는다.
+     video 칸(닫기 줄 아래 ~ 아래 단추 위) 안에서 영상 비율대로 가장 크게, 위쪽에 붙인다. */
   function placeFrame() {
-    const v = $('camVideo'), f = $('camFrame');
-    if (!v.videoWidth || $('cam').hidden) { f.hidden = true; return; }
+    const v = $('camVideo'), f = $('camFrame'), cv = $('camView');
+    if (!v.videoWidth || $('cam').hidden) { f.hidden = true; cv.style.visibility = 'hidden'; return; }
     const cr = cam.mode === 'photo' ? cropOf(v.videoWidth, v.videoHeight) : { sx: 0, sy: 0, w: v.videoWidth, h: v.videoHeight };
     const r = v.getBoundingClientRect(), k = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
-    const dx = r.left + (r.width - v.videoWidth * k) / 2, dy = r.top;   // 영상은 위쪽에 붙여 보여 준다
+    const dw = v.videoWidth * k, dh = v.videoHeight * k;
+    const dx = r.left + (r.width - dw) / 2, dy = r.top;
+    const s = Math.min(2, devicePixelRatio || 1), pw = Math.max(1, Math.round(dw * s)), ph = Math.max(1, Math.round(dh * s));
+    if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+    Object.assign(cv.style, { left: dx + 'px', top: dy + 'px', width: dw + 'px', height: dh + 'px', visibility: 'visible' });
     Object.assign(f.style, { left: dx + cr.sx * k + 'px', top: dy + cr.sy * k + 'px', width: cr.w * k + 'px', height: cr.h * k + 'px' });
     f.classList.toggle('crop', cr.w !== v.videoWidth || cr.h !== v.videoHeight);
     f.classList.toggle('lines', !!camCfg().camGrid);
     f.hidden = false;
   }
   addEventListener('resize', () => { if (!$('cam').hidden) placeFrame(); });
+  /* 화면이 그려질 때마다 카메라 장면을 캔버스에 옮겨 그린다. */
+  let viewRaf = 0;
+  function drawView() {
+    viewRaf = 0;
+    const v = $('camVideo'), c = $('camView');
+    if ($('cam').hidden || !cam.stream) return;
+    if (v.videoWidth && v.readyState >= 2 && c.width > 1) { try { c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); } catch { /* 다음 장면에 다시 */ } }
+    viewRaf = requestAnimationFrame(drawView);
+  }
+  const startView = () => { if (!viewRaf) viewRaf = requestAnimationFrame(drawView); };
+  const stopView = () => { if (viewRaf) cancelAnimationFrame(viewRaf); viewRaf = 0; const c = $('camView'); c.width = c.height = 1; };
+  /* 밝기: 아이폰이 장면마다 밝기를 다르게 잡아서, 찍을 때 직접 고를 수 있게 한다. 사진에만 들어간다. */
+  const brightOf = () => 1 + (cam.bright || 0) * 0.12;
+  function viewFilter() {
+    const photo = cam.mode === 'photo', parts = [];
+    if (photo && lookOn()) parts.push(`contrast(${LOOK.c})`);
+    if (photo && brightOf() !== 1) parts.push(`brightness(${brightOf()})`);
+    $('camView').style.filter = parts.join(' ') || 'none';
+  }
 
   /* 렌즈 단추: .5 (초광각) · 1 (기본) · 2 (기본 렌즈 확대) · 3 (망원) */
   function lensChips() {
@@ -675,8 +864,8 @@
     const L = lensSet();
     $('camFlip').hidden = !(L.front && (L.wide || L.ultra || L.tele)) && !(cam.devices.length > 1 && !cam.devices.some(d => d.label));
     $('camFlip').disabled = $('camLast').disabled = busy;
-    $('camVideo').classList.toggle('vivid', photo && lookOn());
-    $('camVideo').classList.toggle('mirror', cam.facing === 'user');
+    viewFilter();
+    $('camView').classList.toggle('mirror', cam.facing === 'user');
     for (const b of $('camMode').children) { b.classList.toggle('on', b.dataset.m === cam.mode); b.disabled = busy; }
     placeFrame();
     drawLenses();
@@ -704,21 +893,24 @@
       rows.push(h('p', { class: 'hint', text: '"가볍게"는 화면이 부드럽고 파일이 작습니다. 글씨를 찍을 때는 "크게"를 권합니다.' }));
       rows.push(seg('비율', [['4:3', '4:3'], ['16:9', '16:9'], ['1:1', '1:1']], c.camRatio || '4:3', val => set('camRatio', val)));
       rows.push(seg('색감', [['vivid', '기본 카메라처럼'], ['raw', '원본']], c.camLook || 'vivid', val => set('camLook', val)));
+      rows.push(seg('밝기', [[-2, '−2'], [-1, '−1'], [0, '0'], [1, '+1'], [2, '+2']], cam.bright || 0, val => { cam.bright = val; camInfo(); camSettings(); }));
     } else {
       rows.push(seg('화질', [[false, '1080p'], [true, '4K']], !!c.camQ4k, val => set('camQ4k', val, true)));
       rows.push(seg('소리 녹음', [[true, '켬'], [false, '끔']], c.camMic !== false, val => set('camMic', val, true)));
     }
     rows.push(seg('격자', [[false, '끔'], [true, '켬']], !!c.camGrid, val => set('camGrid', val)));
     rows.push(seg('타이머', [[0, '끔'], [3, '3초'], [10, '10초']], c.camTimer || 0, val => set('camTimer', val)));
-    if (cam.expo) {
-      const r = h('input', { type: 'range', min: cam.expo.min, max: cam.expo.max, step: cam.expo.step || 0.1 });
-      r.value = cam.expoV || 0;
-      r.oninput = () => {
-        cam.expoV = +r.value;
-        if (cam.stream) cam.stream.getVideoTracks()[0].applyConstraints({ advanced: [{ exposureCompensation: cam.expoV }] }).catch(() => {});
-      };
-      rows.push(h('div', { class: 'srow' }, h('span', { text: '밝기' }), r));
+    // 렌즈 목록: 아래 동그란 단추가 안 뜨는 기기에서도 여기서 고를 수 있다
+    const backs = cam.devices.filter(d => lensKind(d.label) !== 'front');
+    if (backs.length > 1) {
+      const short = l => (l || '').replace(/후면|카메라|back|camera/gi, '').trim() || l || '렌즈';
+      rows.push(seg('렌즈', backs.map(d => [d.deviceId, short(d.label)]), cam.deviceId, async id => {
+        if (cam.rec || id === cam.deviceId) return;
+        if (await startCam(id) && S) { S.cfg.camLabel = cam.label; saveCfg().catch(() => {}); }
+        camInfo(); camSettings();
+      }));
     }
+    rows.push(h('p', { class: 'hint', text: '이 기기의 카메라: ' + (cam.devices.map(d => d.label || '(이름 없음)').join(', ') || '알 수 없음') }));
     rows.push(h('button', { type: 'button', class: 'ghost', text: '닫기', onclick: () => { p.hidden = true; } }));
     p.replaceChildren(...rows); p.hidden = false;
   }
@@ -772,7 +964,7 @@
     if (r.rec.state === 'inactive') cam.rec = null; else r.rec.stop();
   }
   function stopCam() {
-    cancelCount();
+    cancelCount(); stopView();
     if (cam.stream) { for (const t of cam.stream.getTracks()) t.stop(); cam.stream = null; }
     cam.torch = false;
     $('camVideo').srcObject = null;
@@ -842,7 +1034,7 @@
       v.srcObject = st; v.onloadedmetadata = camInfo; v.onresize = camInfo;
       await v.play().catch(() => {});
       if (S !== me || cam.stream !== st) return false;
-      $('cam').hidden = false; camInfo();
+      $('cam').hidden = false; camInfo(); startView();
       return true;
     } catch (e) {
       stopCam(); $('cam').hidden = true;
@@ -855,7 +1047,7 @@
   }
   async function openCam() {
     if (!S) return;
-    cam.saved = cam.failed = 0; cam.facing = 'environment';
+    cam.saved = cam.failed = 0; cam.facing = 'environment'; cam.bright = 0;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       return dlg({ title: '카메라를 열 수 없습니다', text: '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.', cancel: null });
     }
@@ -904,32 +1096,24 @@
     if (best < 0) { out.width = out.height = 0; return null; }
     return out;
   }
-  /* "색감: 선명" — 아이폰 기본 카메라처럼 대비와 채도를 조금 올린다. CSS 의 contrast() saturate() 와 같은 계산.
+  /* 색감(대비)과 밝기를 사진에 넣는다. 미리보기 캔버스의 CSS contrast() brightness() 와 같은 계산(그 순서대로).
      큰 사진도 메모리를 적게 쓰도록 띠 단위로 나눠서 고친다. */
-  function applyLook(c) {
-    const g = c.getContext('2d'), W = c.width, H = c.height, s = LOOK.s;
-    const lut = new Float32Array(256);
-    for (let i = 0; i < 256; i++) lut[i] = (i / 255 - 0.5) * LOOK.c * 255 + 127.5;
-    const m = [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s,
-      0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s,
-      0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s];
+  function applyLook(c, contrast, bright) {
+    const g = c.getContext('2d'), W = c.width, H = c.height;
+    const lut = new Uint8ClampedArray(256);
+    for (let i = 0; i < 256; i++) lut[i] = ((i / 255 - 0.5) * contrast + 0.5) * bright * 255;
     for (let y = 0; y < H; y += 256) {
       const bh = Math.min(256, H - y), img = g.getImageData(0, y, W, bh), d = img.data;
-      for (let p = 0; p < d.length; p += 4) {
-        const r = lut[d[p]], gg = lut[d[p + 1]], b = lut[d[p + 2]];
-        d[p] = m[0] * r + m[1] * gg + m[2] * b;
-        d[p + 1] = m[3] * r + m[4] * gg + m[5] * b;
-        d[p + 2] = m[6] * r + m[7] * gg + m[8] * b;
-      }
+      for (let p = 0; p < d.length; p += 4) { d[p] = lut[d[p]]; d[p + 1] = lut[d[p + 1]]; d[p + 2] = lut[d[p + 2]]; }
       g.putImageData(img, 0, y);
     }
   }
   async function shoot() {
-    const v = $('camVideo'), me = S;
+    const v = $('camVideo'), me = S, cv = $('camView');
     if (!me || !cam.stream || !v.videoWidth || cam.grabbing || cam.pending >= maxPending()) return;
     cam.grabbing = true; cam.pending++; camInfo();
-    v.classList.add('blink'); setTimeout(() => v.classList.remove('blink'), 90);
-    const d = new Date(), look = lookOn();
+    cv.classList.add('blink'); setTimeout(() => cv.classList.remove('blink'), 90);
+    const d = new Date(), contrast = lookOn() ? LOOK.c : 1, bright = brightOf(), look = contrast !== 1 || bright !== 1;
     let c = null;
     try { c = await grabBest(v); } catch { /* 아래에서 실패로 센다 */ }
     cam.grabbing = false;
@@ -937,7 +1121,7 @@
     camInfo();
     cam.queue = cam.queue.then(async () => {
       try {
-        if (look) applyLook(c);
+        if (look) applyLook(c, contrast, bright);
         const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
         const th = await shrink(c, c.width, c.height);
         const meta = { kind: 'image', name: stampName('IMG', 'jpg', d), type: 'image/jpeg', added: d.getTime(), folder: view.folder || '', w: c.width, h: c.height };
@@ -1197,14 +1381,24 @@
     const it = V.list[V.i], acts = [];
     if (it.kind === 'note') acts.push(['고치기', () => editNote(it)]);
     else acts.push(['설명 달기', () => editMemo(it)]);
-    acts.push(['폴더로 옮기기', async () => {
-      const me = S, f = await askFolder(it.folder);
-      if (f === null || S !== me) return;
-      it.folder = f; await saveMeta(it); render(); if (V) $('vTitle').textContent = titleOf(V, it);
-    }]);
-    if (it.kind !== 'note') acts.push(['꺼내기 (암호 풀린 파일로 내보내기)', () => exportItem(it)]);
-    acts.push(['지우기', () => deleteCurrent(it), 'danger']);
+    if (it.kind !== 'note') acts.push(['파일로 꺼내기 (파일 앱 등에 저장)', () => exportItem(it)]);
     sheet('', acts);
+  };
+  $('vAlbum').onclick = async () => {
+    if (!V || !S) return;
+    const me = S, it = V.list[V.i], f = await askFolder(it.folder);
+    if (f === null || S !== me) return;
+    it.folder = f; await saveMeta(it); if (f) await addAlbumName(f);
+    render(); if (V) $('vTitle').textContent = titleOf(V, it);
+    toast(f ? `"${f}" 앨범에 넣었습니다` : '앨범에서 뺐습니다');
+  };
+  $('vDel').onclick = () => { if (V && S) deleteCurrent(V.list[V.i]); };
+  $('vSave').onclick = () => {
+    if (!V || !S) return;
+    const it = V.list[V.i];
+    if (it.kind === 'image' || it.kind === 'video') sendToPhotos([it], 0, false);
+    else if (it.kind === 'file') exportItem(it);
+    else toast('메모는 사진첩에 넣을 수 없습니다');
   };
   async function editMemo(it) {
     const me = S;
@@ -1349,8 +1543,8 @@
     }
     p.append(h('button', { type: 'button', class: 'ghost', text: '닫기', onclick: closeSheet }));
     $('sheet').replaceChildren(p); $('sheet').hidden = false;
+    $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
   }
-  $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
   let dlgRes = null;
   function closeDlg(v) { $('dlg').hidden = true; $('dlg').replaceChildren(); const r = dlgRes; dlgRes = null; if (r) r(v); }
   function dlg({ title = '', text = '', fields = [], ok = '확인', cancel = '취소', pick = [] }) {

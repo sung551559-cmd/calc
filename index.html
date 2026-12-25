@@ -41,11 +41,16 @@
 
 <main id="album" class="screen" hidden>
   <header id="bar">
-    <button id="bLock" type="button">잠금</button>
-    <select id="fFolder" aria-label="폴더 고르기"></select>
-    <button id="bFind" type="button">찾기</button>
-    <button id="bSelect" type="button">선택</button>
-    <button id="bMenu" type="button">설정</button>
+    <div class="row">
+      <button id="bBack" class="link" type="button" hidden><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>앨범</button>
+      <button id="selAll" class="link" type="button" hidden>모두 선택</button>
+      <span class="sp"></span>
+      <button id="bAlbumMore" class="pill" type="button" hidden aria-label="앨범 메뉴"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+      <button id="bSelect" class="pill" type="button">선택</button>
+      <button id="bMenu" class="pill icon" type="button" aria-label="설정"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg></button>
+    </div>
+    <h1 id="title">보관함</h1>
+    <p id="sub"></p>
   </header>
   <nav id="tabs">
     <button type="button" data-k="all">전체</button>
@@ -54,36 +59,43 @@
     <button type="button" data-k="video">영상</button>
     <button type="button" data-k="note">메모</button>
     <button type="button" data-k="file">파일</button>
-    <button type="button" id="qChip" class="q" hidden></button>
   </nav>
   <div id="grid"></div>
+  <div id="albums" hidden></div>
   <div id="jump" hidden><div id="jumpKnob"></div><span id="jumpTip" hidden></span></div>
   <p id="empty" hidden></p>
   <footer id="selBar" hidden>
-    <span id="selCount"></span>
-    <button id="selMove" type="button">폴더로</button>
-    <button id="selDel" type="button">지우기</button>
-    <button id="selDone" type="button">끝</button>
+    <button id="selSave" type="button"><svg viewBox="0 0 24 24"><path d="M12 15V3M7.5 7.5L12 3l4.5 4.5"/><path d="M5 11v8.5h14V11"/></svg><span>사진첩에 저장</span></button>
+    <button id="selMove" type="button"><svg viewBox="0 0 24 24"><path d="M3 7.5h6l2 2h10v9.5H3z"/><path d="M12 12.5v5M9.5 15h5"/></svg><span>앨범에 넣기</span></button>
+    <button id="selDel" type="button"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg><span>지우기</span></button>
   </footer>
-  <button id="bAdd" type="button" aria-label="넣기">+</button>
+  <nav id="tabbar">
+    <button type="button" data-p="all"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span>보관함</span></button>
+    <button type="button" data-p="albums"><svg viewBox="0 0 24 24"><rect x="3.5" y="7" width="13.5" height="13.5" rx="2"/><path d="M7 3.5h11.5a2 2 0 0 1 2 2V17"/></svg><span>앨범</span></button>
+  </nav>
+  <button id="bAdd" type="button" aria-label="넣기"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
 </main>
 
 <div id="viewer" class="overlay" hidden>
   <header>
-    <button id="vClose" type="button">닫기</button>
+    <button id="vClose" class="link" type="button"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>닫기</button>
     <span id="vTitle"></span>
-    <button id="vMore" type="button">더보기</button>
+    <button id="vMore" class="pill icon" type="button" aria-label="더보기"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
   </header>
   <div id="stage"></div>
   <p id="vMemo"></p>
   <footer>
-    <button id="vPrev" type="button">이전</button>
-    <button id="vNext" type="button">다음</button>
+    <button id="vPrev" type="button" aria-label="이전"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button id="vSave" type="button" aria-label="사진첩에 저장"><svg viewBox="0 0 24 24"><path d="M12 15V3M7.5 7.5L12 3l4.5 4.5"/><path d="M5 11v8.5h14V11"/></svg></button>
+    <button id="vAlbum" type="button" aria-label="앨범에 넣기"><svg viewBox="0 0 24 24"><path d="M3 7.5h6l2 2h10v9.5H3z"/><path d="M12 12.5v5M9.5 15h5"/></svg></button>
+    <button id="vDel" type="button" aria-label="지우기"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg></button>
+    <button id="vNext" type="button" aria-label="다음"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
   </footer>
 </div>
 
 <div id="cam" class="overlay" hidden>
   <video id="camVideo" playsinline muted autoplay></video>
+  <canvas id="camView"></canvas>
   <div id="camFrame" hidden><i></i><i></i><i></i><i></i></div>
   <div id="camCount" hidden></div>
   <header>
