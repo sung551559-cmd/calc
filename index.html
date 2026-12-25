@@ -56,6 +56,8 @@
     </div>
     <h1 id="title">보관함</h1>
     <p id="sub"></p>
+    <div id="sort" hidden><button id="sortAll" type="button">전체</button><button id="sortLoose" type="button"></button></div>
+    <button id="bkNote" type="button" hidden></button>
   </header>
   <nav id="tabs">
     <button type="button" data-k="all">전체</button>
@@ -77,11 +79,16 @@
     <button id="selScan" type="button"><svg viewBox="0 0 24 24"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><path d="M8 9.5h8M8 12.5h8M8 15.5h5"/></svg><span>스캔 · PDF</span></button>
     <button id="selDel" type="button"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg><span>지우기</span></button>
   </footer>
+  <footer id="trashBar" hidden>
+    <button id="trBack" type="button"><svg viewBox="0 0 24 24"><path d="M8 5L4 9l4 4"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11H8"/></svg><span>되살리기</span></button>
+    <button id="trGone" type="button"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/></svg><span>완전히 지우기</span></button>
+  </footer>
   <nav id="tabbar">
     <button type="button" data-p="all"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span>보관함</span></button>
     <button type="button" data-p="albums"><svg viewBox="0 0 24 24"><rect x="3.5" y="7" width="13.5" height="13.5" rx="2"/><path d="M7 3.5h11.5a2 2 0 0 1 2 2V17"/></svg><span>앨범</span></button>
   </nav>
   <button id="bPlay" type="button" hidden><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg><span id="bPlayText"></span></button>
+  <button id="bMix" type="button" hidden><svg viewBox="0 0 24 24"><path d="M3 7h3.5c5 0 6 10 11 10H21M3 17h3.5c1.8 0 3-1.3 4-2.9M13 9.9c1-1.6 2.5-2.9 4.5-2.9H21M18.5 4.5L21 7l-2.5 2.5M18.5 14.5L21 17l-2.5 2.5"/></svg><span>섞기</span></button>
   <button id="bAdd" type="button" aria-label="넣기"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
 </main>
 

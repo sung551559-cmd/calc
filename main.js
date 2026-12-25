@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v26';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v27';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -142,7 +142,7 @@
   /* first: 처음 만든 직후(안내 창을 먼저 보여 준다). 그 밖에는 아이폰 카메라처럼 카메라가 먼저 나온다(설정에서 바꿀 수 있음).
      알릴 것이나 이어 쓸 글이 있으면 그것이 먼저라 카메라는 열지 않는다. */
   async function enter(s, first) {
-    const me = S = { key: s.key, real: s.real, items: [], cfg: { kind: 'cfg' }, cfgId: null, urls: new Map() };
+    const me = S = { key: s.key, real: s.real, items: [], trash: [], cfg: { kind: 'cfg' }, cfgId: null, urls: new Map() };
     lastTouch = Date.now();
     // 잠그기 전에 하던 가져오기가 마무리(지금 파일 저장·기록)될 틈을 준다. 길어도 5초.
     if (importing) await Promise.race([importing.catch(() => {}), new Promise(r => setTimeout(r, 5000))]);
@@ -150,6 +150,7 @@
     await reload(me);
     if (S !== me) return;
     view.page = 'all'; view.kind = 'all'; view.folder = ''; view.sel = null;
+    if (!me.unread) removeItems(me.trash.filter(it => Date.now() - it.del > KEEP).map(it => it.id), me);   // 30일 지난 것은 이제 정말로 지운다
     const fixed = await repairItems(me).catch(() => 0);
     if (S !== me) return;
     const camFirst = !first && me.cfg.first !== 'album' && !me.unread && !dropped && !importing;
@@ -174,11 +175,11 @@
   }
   async function reload(me) {
     const all = await Store.list(me.key);
-    me.items = [];
+    me.items = []; me.trash = [];
     for (const it of all) {
-      if (it.kind === 'cfg') { me.cfg = it; me.cfgId = it.id; } else me.items.push(it);
+      if (it.kind === 'cfg') { me.cfg = it; me.cfgId = it.id; } else (it.del ? me.trash : me.items).push(it);
     }
-    me.items.sort((a, b) => b.added - a.added);
+    me.items.sort((a, b) => b.added - a.added); me.trash.sort((a, b) => b.del - a.del);
     me.unread = all.unread;
   }
   /* 새 판으로 바꾸는 새로고침은, 잠겨 있고 저장 중인 것이 하나도 없을 때만 한다. 저장 도중에 새로고침하면 그 사진을 잃는다. */
@@ -197,16 +198,23 @@
     $('prog').hidden = true;
     $('grid').replaceChildren(); $('albums').replaceChildren();
     clearTimeout(toastT); if ($('toast')) $('toast').remove();   // 앨범 이름이 적힌 알림이 계산기 위에 남지 않게
-    for (const id of ['title', 'mini', 'sub', 'vTitle']) $(id).textContent = '';
+    for (const id of ['title', 'mini', 'sub', 'bkNote', 'sortLoose', 'bPlayText', 'vTitle']) $(id).textContent = '';
     if (C.ask) { C.ask.back = hasVault ? 'calc' : 'setup'; endAsk(null); }
     resetCalc();
     if (hasVault) show('calc');
     maybeReload();
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { if (!picker) lock(); }
+    if (document.hidden) { awayAt = Date.now(); if (!picker) lock(); }
+    // 고르는 창·공유 창을 띄운 채 5분 넘게 나갔다 오면 잠근다(전에는 몇 시간 뒤에 와도 열려 있었다).
+    // 막 고른 것이 넘어오는 중일 수 있어 3초 기다려 본다. 찍던 사진·영상은 잃지 않게 기본 카메라는 뺀다.
+    else if (S && picker && !shooting && !cam.opening && Date.now() - awayAt > 300000) {
+      const me = S, at = awayAt;
+      setTimeout(() => { if (S === me && picker && awayAt === at) { picker = false; lock(); } }, 3000);
+    }
     else if (S && !picker && !job && Date.now() - lastTouch > idleMs()) lock();
   });
+  let awayAt = 0, shooting = false;
   addEventListener('pagehide', lock);
   const idleMs = () => ((S && S.cfg.idle) || 3) * 60000;
   for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchmove']) {
@@ -234,7 +242,9 @@
      page: all(보관함 전체) | albums(앨범 목록) | folder(앨범 하나 안)  — 앨범 = 항목의 folder 이름 */
   const kindOk = it => view.kind === 'all' || (view.kind === 'gif' ? isGif(it)
     : view.kind === 'image' ? it.kind === 'image' && !isGif(it) : it.kind === view.kind);
-  const filtered = () => S.items.filter(it => kindOk(it) && (view.page !== 'folder' || (it.folder || '') === view.folder));
+  /* 보관함에서 "앨범에 안 넣은 것"만 보기(cfg.loose). 앨범에 넣은 것이 하나도 없으면 가릴 것도 없다. */
+  const loose = () => view.page === 'all' && !!S.cfg.loose && S.items.some(it => it.folder);
+  const filtered = () => { if (view.page === 'trash') return S.trash; const only = loose(); return S.items.filter(it => kindOk(it) && (view.page === 'folder' ? (it.folder || '') === view.folder : !only || !it.folder)); };
   /* 앨범 이름 목록: 비어 있는 앨범도 남도록 설정(cfg.albums)에 함께 적어 둔다 */
   const folders = () => [...new Set([...(S.cfg.albums || []), ...S.items.map(i => i.folder).filter(Boolean)])].sort((a, b) => a.localeCompare(b, 'ko'));
   async function addAlbumName(name, me = S) {
@@ -332,6 +342,7 @@
       else if (isGif(it)) t.append(h('span', { class: 'gif', text: 'GIF' }));
       io.observe(t);
     }
+    if (it.folder && view.page === 'all') t.append(h('span', { class: 'inalb', 'aria-label': `${it.folder} 앨범에 있음` }, SVG(ICON_ALBUM)));   // 앨범에 넣은 것 표시
     if (view.sel && view.sel.has(it.id)) t.classList.add('on');
     return t;
   }
@@ -342,6 +353,7 @@
     return s;
   };
   const ICON_ALBUM = ['M3.5 8.5h17v11h-17z', 'M6 5.5h12'];
+  const ICON_TRASH = ['M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13'];
   const ICON_PLUS = ['M12 6v12M6 12h12'];
   /* 앨범 칸: 가장 최근 사진이 표지 */
   function albumCard(name) {
@@ -358,29 +370,38 @@
     const kids = [h('button', { type: 'button', class: 'alb new', data: { act: 'new' } },
       h('span', { class: 'cv' }, SVG(ICON_PLUS)), h('span', { class: 'nm', text: '새 앨범' }), h('span', { class: 'ct', text: '\u00a0' }))];
     for (const f of fs) kids.push(albumCard(f));
+    if (S.trash.length) kids.push(h('button', { type: 'button', class: 'alb trash', data: { act: 'trash' } },
+      h('span', { class: 'cv' }, SVG(ICON_TRASH)), h('span', { class: 'nm', text: '휴지통' }), h('span', { class: 'ct', text: S.trash.length + '개' })));
     $('albums').replaceChildren(...kids);
   }
   const albumGifs = () => S.items.filter(it => isGif(it) && (it.folder || '') === view.folder);   // 지금 연 앨범의 GIF, 목록에 보이는 차례대로
   function render() {
     if (!S) return;
-    const albums = view.page === 'albums', sel = !!view.sel;
+    const albums = view.page === 'albums', sel = !!view.sel || view.page === 'trash';
+    const trash = view.page === 'trash';
+    if (trash && !view.sel) view.sel = new Set();   // 휴지통은 언제나 고르는 상태
     if (view.page === 'folder' && !folders().includes(view.folder)) { view.page = 'albums'; view.folder = ''; }
     // 위쪽 제목
-    $('title').textContent = sel ? (view.sel.size ? `${view.sel.size}개 선택됨` : '항목 선택') : albums ? '앨범' : view.page === 'folder' ? view.folder : '보관함';
-    $('bBack').hidden = sel || view.page !== 'folder';
+    $('title').textContent = sel ? (view.sel.size ? `${view.sel.size}개 선택됨` : trash ? '휴지통' : '항목 선택') : albums ? '앨범' : view.page === 'folder' ? view.folder : '보관함';
+    $('bBack').hidden = !trash && (sel || view.page !== 'folder');
     $('selAll').hidden = !sel;
     $('bAlbumMore').hidden = sel || view.page !== 'folder';
-    $('bSelect').hidden = albums;
+    $('bSelect').hidden = albums || trash;
     $('bSelect').textContent = sel ? '취소' : '선택';
     $('bMenu').hidden = sel;
-    $('tabs').hidden = albums;
+    $('tabs').hidden = albums || trash;
     for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.k === view.kind);
     for (const b of $('tabbar').children) b.classList.toggle('on', b.dataset.p === (view.page === 'folder' ? 'albums' : view.page));
     $('tabbar').hidden = sel;
     setTimeout(fitAlbum, 0);
-    $('selBar').hidden = !sel;
+    $('selBar').hidden = !sel || trash; $('trashBar').hidden = !trash;
     $('bAdd').hidden = sel || albums;
     const gifs = view.page === 'folder' && !sel ? albumGifs().length : 0;
+    bkNote();
+    const only = loose(), rest = S.items.filter(it => !it.folder).length;
+    $('sort').hidden = view.page !== 'all' || sel || rest === S.items.length;
+    $('sortAll').classList.toggle('on', !only); $('sortLoose').classList.toggle('on', only); $('sortLoose').textContent = `앨범에 안 넣은 것 ${rest}`;
+    $('bMix').hidden = gifs < 3;
     $('bPlay').hidden = !gifs; $('bPlayText').textContent = `GIF ${gifs}개 이어보기`;
     $('grid').hidden = albums; $('albums').hidden = !albums;
     io.disconnect();
@@ -392,17 +413,17 @@
     const list = filtered(), kids = [];
     let last = '';
     for (const it of list) {   // 날짜가 바뀔 때마다 날짜 줄을 넣는다
-      const d = dayLabel(it.added);
+      const d = trash ? `${dayLabel(it.del)} 지움 · ${Math.max(1, Math.ceil((it.del + KEEP - Date.now()) / 86400000))}일 남음` : dayLabel(it.added);
       if (d !== last) { kids.push(h('div', { class: 'day', text: d })); last = d; }
       kids.push(tile(it));
     }
     $('grid').replaceChildren(...kids);
     $('grid').classList.toggle('selecting', sel);
     const nImg = list.filter(i => i.kind === 'image').length, nVid = list.filter(i => i.kind === 'video').length;
-    $('sub').textContent = sel || !list.length ? '' : [nImg && `사진 ${nImg}`, nVid && `영상 ${nVid}`, list.length - nImg - nVid && `기타 ${list.length - nImg - nVid}`].filter(Boolean).join(' · ');
+    $('sub').textContent = trash ? '30일이 지나면 저절로 사라집니다' : sel || !list.length ? '' : [nImg && `사진 ${nImg}`, nVid && `영상 ${nVid}`, list.length - nImg - nVid && `기타 ${list.length - nImg - nVid}`].filter(Boolean).join(' · ');
     $('empty').hidden = list.length > 0;
-    $('empty').replaceChildren(h('b', { text: view.page === 'folder' ? '빈 앨범' : '아직 아무것도 없습니다' }),
-      view.page === 'folder' ? '보관함에서 "선택" → "앨범에 넣기"로 넣거나, 아래 + 로 바로 넣으세요.' : '아래 + 단추로 넣어 보세요.');
+    $('empty').replaceChildren(h('b', { text: trash ? '휴지통이 비었습니다' : view.page === 'folder' ? '빈 앨범' : only ? '남은 것이 없습니다' : '아직 아무것도 없습니다' }),
+      trash ? '' : view.page === 'folder' ? '보관함에서 "선택" → "앨범에 넣기"로 넣거나, 아래 + 로 바로 넣으세요.' : only ? '여기 있던 것은 모두 앨범에 들어 있습니다. "전체"를 누르면 다 보입니다.' : '아래 + 단추로 넣어 보세요.');
     updateSelBar();
     jumpUpdate();
   }
@@ -413,7 +434,7 @@
     const a = $('album');
     a.classList.remove('sc');
     a.style.setProperty('--ht', $('head').offsetHeight + 'px');
-    a.style.setProperty('--ft', (view.sel ? $('selBar') : $('tabbar')).offsetHeight + 'px');
+    a.style.setProperty('--ft', (view.page === 'trash' ? $('trashBar') : view.sel ? $('selBar') : $('tabbar')).offsetHeight + 'px');
     $('grid').style.setProperty('--cols', cols());
     onAlbumScroll(); jumpUpdate();
   }
@@ -449,8 +470,8 @@
   function updateSelBar() {
     if (!view.sel) return;
     const n = view.sel.size;
-    $('title').textContent = $('mini').textContent = n ? `${n}개 선택됨` : '항목 선택';
-    for (const id of ['selSave', 'selMove', 'selPlay', 'selScan', 'selDel']) $(id).disabled = !n;
+    $('title').textContent = $('mini').textContent = n ? `${n}개 선택됨` : view.page === 'trash' ? '휴지통' : '항목 선택';
+    for (const id of ['trBack', 'trGone', 'selSave', 'selMove', 'selPlay', 'selScan', 'selDel']) $(id).disabled = !n;
     const all = filtered().length;
     $('selAll').textContent = n && n === all ? '선택 해제' : '모두 선택';
   }
@@ -460,14 +481,16 @@
     if (view.sel) view.sel = new Set();   // 안 보이는 칸이 골라진 채 남아 함께 지워지지 않게
     render(); $('grid').scrollTop = 0;
   };
+  for (const [id, on] of [['sortAll', false], ['sortLoose', true]]) $(id).onclick = () => { if (!S || view.sel) return; S.cfg.loose = on; saveCfg().catch(() => {}); render(); $('grid').scrollTop = 0; };
   $('tabbar').onclick = e => {
     const b = e.target.closest('button'); if (!b || !S) return;
     view.page = b.dataset.p; view.folder = ''; view.sel = null; render();
     $('grid').scrollTop = 0; $('albums').scrollTop = 0;
   };
-  $('bBack').onclick = () => { view.page = 'albums'; view.folder = ''; render(); };
+  $('bBack').onclick = () => { view.page = 'albums'; view.folder = ''; view.sel = null; render(); };
   $('albums').onclick = async e => {
     const b = e.target.closest('.alb'); if (!b || !S) return;
+    if (b.dataset.act === 'trash') { view.page = 'trash'; view.sel = new Set(); render(); $('grid').scrollTop = 0; return; }
     if (b.dataset.act === 'new') {
       const name = await newAlbum(); if (!name) return;
       view.page = 'folder'; view.folder = name; view.kind = 'all'; render();
@@ -634,7 +657,7 @@
         d.add = !view.sel.has(d.start);
         d.base = new Set(view.sel);
         d.ids = filtered().map(x => x.id);
-        const sb = $('selBar').getBoundingClientRect();
+        const sb = $(view.page === 'trash' ? 'trashBar' : 'selBar').getBoundingClientRect();
         d.bottom = Math.min(g.getBoundingClientRect().bottom, sb.height ? sb.top : Infinity);
         try { g.setPointerCapture(d.id); } catch { /* 없어도 된다 */ }
         raf = requestAnimationFrame(auto);
@@ -653,17 +676,53 @@
     const { id, ...m } = me.cfg;
     await Store.putMeta(me.key, me.cfgId, { ...m, kind: 'cfg' });
   }
-  async function removeItems(ids) {
-    const me = S; let n = 0;   // 돌려주는 값: 정말로 지운 수
+  /* 휴지통: 지우면 30일 동안 정보에 지운 때(del)만 적어 두고, 원본은 그대로 둔다. 되살리면 있던 앨범으로 돌아간다. */
+  const KEEP = 30 * 86400000;
+  async function moveTrash(ids, back) {   // 돌려주는 값: 정말로 옮긴 수
+    const me = S, want = new Set(ids), from = back ? me.trash : me.items, its = from.filter(it => want.has(it.id)), done = new Set(), now = Date.now();
+    const work = async () => {
+      for (const it of its) {
+        if (its.length > 10) setProg(`${back ? '되살리는' : '지우는'} 중 ${done.size + 1} / ${its.length}`, done.size / its.length);
+        const old = it.del;
+        try { if (back) delete it.del; else it.del = now; await saveMeta(it, me); done.add(it); }
+        catch { if (old) it.del = old; else delete it.del; break; }
+      }
+    };
+    if (its.length > 10) await withJob(work); else await work();
+    if (back) { me.trash = me.trash.filter(it => !done.has(it)); me.items = [...me.items, ...done].sort((a, b) => b.added - a.added); }
+    else { me.items = me.items.filter(it => !done.has(it)); me.trash = [...done, ...me.trash]; }
+    return done.size;
+  }
+  $('trBack').onclick = async () => {
+    if (!S || job || !view.sel || !view.sel.size) return;
+    const me = S, ids = [...view.sel], n = await moveTrash(ids, true);
+    if (S !== me) return;
+    view.sel = null; if (!me.trash.length) view.page = 'albums';
+    render(); toast(n < ids.length ? `${ids.length}개 중 ${n}개만 되살렸습니다. 다시 해 주세요` : `${n}개를 되살렸습니다`);
+  };
+  $('trGone').onclick = async () => {
+    if (!S || job || !view.sel || !view.sel.size) return;
+    const me = S, ids = [...view.sel];
+    if (!await dlg({ title: `${ids.length}개를 완전히 지울까요?`, text: '이번에는 되살릴 수 없습니다.', ok: '완전히 지우기' }) || S !== me) return;
+    const n = await removeItems(ids);
+    if (S !== me) return;
+    view.sel = null; if (!me.trash.length) view.page = 'albums';
+    render();
+    if (n < ids.length) delFailed(n, ids.length);
+  };
+  /* 완전히 지우기(휴지통에서만 부른다) */
+  async function removeItems(ids, me = S) {
+    let n = 0;   // 돌려주는 값: 정말로 지운 수
     try {
       for (const id of ids) {
         await Store.removeItem(id); n++;
         const u = me.urls.get(id); if (u) { URL.revokeObjectURL(u); me.urls.delete(id); }
-        me.items = me.items.filter(x => x.id !== id);
+        me.trash = me.trash.filter(x => x.id !== id);
       }
     } catch { /* 부른 쪽에서 센 수로 알린다 */ }
     return n;
   }
+  const TRASH_TEXT = '30일 동안 휴지통(앨범 화면 맨 아래)에 있어서 되살릴 수 있습니다. 저장 공간을 바로 비우려면 휴지통에서 완전히 지우세요.';
   const delFailed = (n, all) => dlg({ title: '다 지우지 못했습니다', text: `${all}개 중 ${n}개만 지웠습니다. 남은 것은 그대로 있으니 다시 지워 주세요.`, cancel: null });
   /* 앨범 고르기 창: 앨범마다 표지와 개수를 보여 주고, 한 번 누르면 끝. 맨 위에 "새 앨범". 돌려주는 값: 앨범 이름, ''(앨범에서 빼기), null(취소) */
   function askFolder(now) {
@@ -703,11 +762,11 @@
   $('selDel').onclick = async () => {
     if (!view.sel || !view.sel.size) return;
     const me = S, ids = [...view.sel];
-    if (!await dlg({ title: `${ids.length}개를 지울까요?`, text: '지우면 되살릴 수 없습니다.', ok: '지우기' }) || S !== me) return;
-    const n = await removeItems(ids);
+    if (!await dlg({ title: `${ids.length}개를 지울까요?`, text: TRASH_TEXT, ok: '지우기' }) || S !== me || job) return;
+    const n = await moveTrash(ids);
     if (S !== me) return;
     view.sel = null; render();
-    if (n < ids.length) delFailed(n, ids.length);
+    if (n < ids.length) delFailed(n, ids.length); else toast(`${n}개를 휴지통으로 옮겼습니다`);
   };
   /* 고른 사진·영상을 한꺼번에 풀어서 아이폰 공유 창으로 넘긴다. 공유 창에서 "이미지 저장"을 누르면 사진첩에 들어간다.
      푸는 데 시간이 걸리면 공유 창이 막히므로(누른 직후에만 열 수 있음), 다 푼 다음 단추를 한 번 더 누르게 한다. */
@@ -774,13 +833,13 @@
     ['메모 쓰기', () => editNote(null)]
   ]);
   /* 공유 창·카메라 여는 동안에는 잠그지 않는데, 그 사이에 앱을 나갔으면 끝나는 즉시 잠근다. */
-  function shareDone() { picker = false; lastTouch = Date.now(); if (document.hidden) lock(); }
-  function openPicker(id) { picker = true; $(id).click(); }
+  function shareDone() { picker = shooting = false; lastTouch = Date.now(); if (document.hidden) lock(); }
+  function openPicker(id) { picker = true; shooting = id === 'inPhoto' || id === 'inVideo'; $(id).click(); }
   for (const id of ['inPhoto', 'inVideo', 'inPick', 'inFile', 'inRestore']) {
-    $(id).addEventListener('cancel', () => { picker = false; });
+    $(id).addEventListener('cancel', () => { picker = shooting = false; });
     $(id).addEventListener('change', e => {
       const files = [...e.target.files];
-      e.target.value = ''; picker = false; lastTouch = Date.now();
+      e.target.value = ''; picker = shooting = false; lastTouch = Date.now();
       if (!files.length) return;
       if (id === 'inRestore') doRestore(files);
       else importFiles(files, id === 'inPick' || id === 'inFile');
@@ -1769,6 +1828,15 @@
   const EASE = 'cubic-bezier(.22,.8,.28,1)';
   const isPic = it => it.kind === 'image' || it.kind === 'video';
   const tileOf = id => $('grid').querySelector(`.tile[data-id="${id}"]`);
+  const shuffled = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  /* 다음에 나올 것. 섞어 보기(v.mix)는 한 바퀴가 끝날 때마다 다시 섞고, 방금 본 것이 바로 또 나오지 않게 한다. */
+  function nextOf(v) {
+    if (v.i + 1 < v.list.length) return v.list[v.i + 1];
+    if (!v.mix) return v.list[0];
+    if (!v.round) { v.round = shuffled(v.list); if (v.round[0] === v.list[v.i]) v.round.push(v.round.shift()); }
+    v.round = v.round.filter(x => v.list.includes(x));   // 그 사이에 지운 것은 뺀다
+    return v.round[0];
+  }
   /* 이어보기: 고른 GIF를 하나씩 끝까지 보여 주고 다음으로 넘어간다. 마지막 다음에는 처음으로 돌아간다. */
   function playNext(v, tok, ms) {
     setTimeout(() => {
@@ -1776,12 +1844,14 @@
       // 만지는 중, 다른 창이 떠 있는 중에는 넘기지 않고 한 바퀴 더 보여 준다
       if (touching() || v.done || job || !$('dlg').hidden || !$('sheet').hidden || (pip && $('stage').contains(pip.el))) return playNext(v, tok, ms);
       if (v.list.length < 2) return;
-      v.i = (v.i + 1) % v.list.length; showItem();
+      if (v.i + 1 < v.list.length) v.i++;
+      else { if (v.mix) { nextOf(v); v.list = v.round; v.round = null; } v.i = 0; }
+      showItem();
     }, ms);
   }
   /* 이어보기: 다음 GIF를 미리 풀어 두어 넘어갈 때 멈칫하지 않게 한다. 너무 큰 것은 메모리를 아끼려고 그때 연다. */
   async function readAhead(me, v, stale) {
-    const nx = v.list[(v.i + 1) % v.list.length];
+    const nx = nextOf(v);
     if (v.list.length < 2 || nx.size > 40 * 1048576 || (v.ahead && v.ahead.id === nx.id)) return;
     const b = await Store.readBlob(me.key, nx.id, nx, () => {}, stale).catch(() => null);
     if (b && !stale()) v.ahead = { id: nx.id, b };
@@ -2438,13 +2508,14 @@
     startPlay(its, its.length < n ? `GIF가 아닌 ${n - its.length}개는 빼고 이어봅니다` : '');
   };
   $('bPlay').onclick = () => { if (S && !job && view.page === 'folder') startPlay(albumGifs()); };
-  function startPlay(its, say) {
+  $('bMix').onclick = () => { if (S && !job && view.page === 'folder') startPlay(shuffled(albumGifs()), '섞어서 이어봅니다', true); };
+  function startPlay(its, say, mix) {
     if (!its.length) return;
     openViewer(its[0].id, its);
     if (!V) return;
     const v = V;
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { if (V === v) v.awake = w; else w.release().catch(() => {}); }).catch(() => {});   // 보는 동안 화면이 꺼지지 않게. 안 만지면 잠그는 시간은 그대로다
-    V.play = true; V.zoom = {}; $('viewer').classList.add('bare');
+    V.play = true; V.zoom = {}; V.mix = !!mix; $('viewer').classList.add('bare');
     toast(say || '톡 누르면 단추가 나오고, 끌어내리면 끝납니다');
   }
   $('vDel').onclick = () => { settle(); if (V && S) deleteCurrent(V.list[V.i]); };
@@ -2469,8 +2540,8 @@
   }
   async function deleteCurrent(it) {
     const me = S;
-    if (!await dlg({ title: '이것을 지울까요?', text: (it.kind === 'note' ? `메모 "${it.title || '제목 없음'}"\n` : '') + '지우면 되살릴 수 없습니다.', ok: '지우기', img: me.urls.get(it.id) }) || S !== me) return;
-    const n = await removeItems([it.id]);
+    if (!await dlg({ title: '이것을 지울까요?', text: (it.kind === 'note' ? `메모 "${it.title || '제목 없음'}"\n` : '') + TRASH_TEXT, ok: '지우기', img: me.urls.get(it.id) }) || S !== me) return;
+    const n = await moveTrash([it.id]);
     if (S !== me) return;
     render();
     if (!n) return delFailed(0, 1);
@@ -2512,7 +2583,7 @@
     ['암호 바꾸기', changePass],
     ['가짜 암호 만들기 · 바꾸기', setDecoy],
     [`자동 잠금: ${(S.cfg.idle || 3)}분 동안 안 만지면`, setIdle],
-    ['백업 파일 만들기', backup],
+    [`백업 파일 만들기 · ${bkText()}`, backup],
     ['백업 파일에서 되살리기', () => openPicker('inRestore')],
     ['보관함 점검 (전부 제대로 들어 있는지)', checkVault],
     [`비번 치면 먼저 나오는 화면: ${S.cfg.first === 'album' ? '보관함' : '카메라'}`, setFirst],
@@ -2559,28 +2630,53 @@
       const kept = navigator.storage.persisted ? await navigator.storage.persisted() : false;
       const c = k => S.items.filter(k).length;
       const raw = (await Store.keys('items')).length;   // 저장소에 들어 있는 항목 전부(가짜 보관함 것·설정 포함)
+      const tr = S.trash.length ? `\n휴지통 ${S.trash.length}개 (${sizeText(S.trash.reduce((a, i) => a + (i.size || 0), 0))}) — 비우면 그만큼 공간이 생깁니다` : '';
       t = `지금 쓰는 양: ${sizeText(e.usage || 0)}\n쓸 수 있는 양: 약 ${sizeText(e.quota || 0)}\n\n` +
-        `보관 ${S.items.length}개 — 사진 ${c(i => i.kind === 'image' && !isGif(i))} · GIF ${c(isGif)} · 영상 ${c(i => i.kind === 'video')} · 메모 ${c(i => i.kind === 'note')} · 파일 ${c(i => i.kind === 'file')}\n` +
+        `보관 ${S.items.length}개 — 사진 ${c(i => i.kind === 'image' && !isGif(i))} · GIF ${c(isGif)} · 영상 ${c(i => i.kind === 'video')} · 메모 ${c(i => i.kind === 'note')} · 파일 ${c(i => i.kind === 'file')}${tr}\n` +
         `저장소 안의 항목 수: ${raw}개 (설정·가짜 보관함 것 포함)\n\n` +
         (kept ? '아이폰이 이 자료를 함부로 지우지 않도록 설정되어 있습니다.' : '아이폰이 공간이 모자랄 때 이 자료를 지울 수도 있습니다. 백업을 꼭 만들어 두세요.');
     } catch { /* 그대로 둔다 */ }
     await dlg({ title: '저장 공간', text: t, cancel: null });
   }
-  async function backup() {
+  /* 백업 기록 cfg.bk = { at: 마지막으로 백업한 때, ids: 백업된 것(번호 앞 12자리) }. 파일 하나를 저장할 때마다 적어서, 도중에 그만둬도 이어서 할 수 있다. */
+  const bkId = id => id.slice(0, 12);
+  const unsaved = () => { const has = new Set((S.cfg.bk && S.cfg.bk.ids) || []); return S.items.filter(i => !has.has(bkId(i.id))); };
+  const bkDays = () => Math.floor((Date.now() - S.cfg.bk.at) / 86400000);
+  const bkText = () => !S.cfg.bk ? '아직 안 함' : `마지막 ${bkDays() ? bkDays() + '일 전' : '오늘'}`;
+  /* 보관함 맨 위의 백업 알림: 백업 안 된 것이 있고, 한 번도 안 했거나 30일이 지났을 때만 */
+  function bkNote() {
+    const n = unsaved().length, due = n && (!S.cfg.bk || bkDays() >= 30);
+    $('bkNote').hidden = !due || view.page !== 'all' || !!view.sel;
+    $('bkNote').textContent = due ? `백업 안 된 것 ${n}개 · 눌러서 백업하기` : '';
+  }
+  $('bkNote').onclick = () => { if (S && !job) backup(); };
+  function backup() {
+    if (job || !S) return;
+    const fresh = unsaved(), sum = a => sizeText(a.reduce((x, i) => x + (i.size || 0), 0));
+    if (!S.cfg.bk || fresh.length === S.items.length) return runBackup(false);
+    sheet('무엇을 백업할까요?', [
+      [`새로 넣은 것만 (${fresh.length}개 · ${sum(fresh)})`, () => runBackup(true)],
+      [`처음부터 전부 (${S.items.length}개 · ${sum(S.items)})`, () => runBackup(false)]
+    ]);
+  }
+  async function runBackup(onlyNew) {
     const me = S;
-    if (job) return;
-    const all = me.items.map(i => ({ id: i.id, chunks: i.chunks || 0 }));
+    if (job || !me) return;
+    // 새로 넣은 것만 할 때도 모든 것의 정보(앨범·설명·메모)는 넣는다. 원본 조각만 새것 위주로 넣어서 작다.
+    const fresh = new Set(unsaved().map(i => i.id)), had = onlyNew && me.cfg.bk ? me.cfg.bk.ids : [], kept = new Set(had);
+    const all = me.items.map(i => ({ id: i.id, chunks: i.chunks || 0, thin: onlyNew && !fresh.has(i.id) })).sort((a, b) => b.thin - a.thin);
     if (me.cfgId) all.push({ id: me.cfgId, chunks: 0 });
     if (!all.length) return dlg({ title: '백업할 것이 없습니다', cancel: null });
     const parts = Store.planBackup(all, 150 * Store.CHUNK);
     const day = (d => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`)(new Date());
     const go = await dlg({
       title: '백업 파일 만들기', ok: '시작',
-      text: `파일 ${parts.length}개로 나뉩니다. 암호화된 그대로 들어 있어서 암호 없이는 열 수 없습니다.\n\n되살릴 때는 ${parts.length}개를 한꺼번에 골라야 합니다.` +
+      text: `파일 ${parts.length}개로 나뉩니다. 암호화된 그대로 들어 있어서 암호 없이는 열 수 없습니다.\n\n` +
+        (onlyNew ? '전에 만든 백업 파일을 지우지 마세요. 되살릴 때는 전에 만든 것과 이번 것을 모두 한꺼번에 골라야 합니다.' : `되살릴 때는 ${parts.length}개를 한꺼번에 골라야 합니다.`) +
         (me.real && me.cfg.decoy ? '\n\n가짜 보관함의 사진은 여기에 들어가지 않습니다.' : '')
     });
     if (!go || S !== me) return;
-    const lost = new Set();
+    const lost = new Set(), stamp = String(Date.now() % 86400000).padStart(8, '0');
     for (let p = 0; p < parts.length; p++) {
       let err = null, stop = false;
       const r = await withJob(async j => {
@@ -2589,19 +2685,27 @@
       });
       if (S !== me) return;
       if (!r) return dlg({ title: '백업을 끝내지 못했습니다', cancel: null,
-        text: (stop ? '그만두기를 눌러서 멈췄습니다.' : `오류: ${(err && (err.message || err.name)) || '알 수 없음'}`) + `\n\n${parts.length}개 중 ${p}개만 저장했습니다. 전부 있어야 되살릴 수 있으니 처음부터 다시 만들어 주세요.` });
+        text: (stop ? '그만두기를 눌러서 멈췄습니다.' : `오류: ${(err && (err.message || err.name)) || '알 수 없음'}`) + `\n\n${parts.length}개 중 ${p}개를 저장했습니다.` + (p ? ' 저장한 파일은 지우지 마세요. 다음에 "새로 넣은 것만"을 고르면 이어서 할 수 있습니다.' : ' 다시 만들어 주세요.') });
       r.missing.forEach(x => lost.add(x));
       for (;;) {   // 저장 창을 취소하면 넘어가지 않고 다시 묻는다
         if (!await dlg({ title: `백업 파일 ${p + 1} / ${parts.length}`, text: '저장할 곳을 골라 주세요. "파일에 저장"을 권합니다.', ok: '저장하기', cancel: '백업 그만두기' })) return;
-        if (await save(r.blob, `calc-${day}-${p + 1}of${parts.length}.bin`)) break;
+        if (await save(r.blob, `calc-${day}-${onlyNew ? 'new-' + stamp + '-' : ''}${p + 1}of${parts.length}.bin`)) break;
         if (S !== me) return;
       }
+      // 마지막 조각까지 저장된 것만 "백업됨"으로 적는다
+      const later = new Set(parts.slice(p + 1).flat().map(r => r.id));
+      for (const r of parts[p]) if (!later.has(r.id) && !lost.has(r.id) && r.id !== me.cfgId) kept.add(bkId(r.id));
+      me.cfg.bk = { at: Date.now(), ids: [...kept] };
+      await saveCfg(me).catch(() => {});
+      if (S !== me) return;
     }
+    render();
     const names = me.items.filter(i => lost.has(i.id)).map(i => i.name || '(이름 없음)');
     await dlg({ title: '백업을 마쳤습니다', cancel: null, text: `백업 파일 ${parts.length}개를 저장했습니다.` + (names.length ? `\n\n조각이 빠져서 백업되지 않은 것 ${names.length}개:\n${names.join('\n')}` : '') });
   }
   async function doRestore(files) {
     if (job) return;
+    files.sort((a, b) => a.name.localeCompare(b.name, 'en'));   // 날짜 차례대로: 나중 백업의 정보가 남는다
     const me = S;
     let r = null, err = null;
     await withJob(async () => {

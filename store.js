@@ -162,6 +162,24 @@ const Store = (() => {
      예전에는 오류까지 조용히 건너뛰어서, 사진이 있는데도 안 보일 수 있었다. */
   async function list(key) {
     const out = []; out.unread = 0;
+    // 한꺼번에 읽어서 여러 개를 같이 푼다(3천 장이면 열리는 데 몇 초씩 걸렸다). 한꺼번에 읽기가 안 되면 아래에서 하나씩 읽는다.
+    try {
+      let ks = null, bufs = null;
+      await retry(async () => { const db = await open(); return new Promise((ok, no) => {
+        const t = db.transaction(['items'], 'readonly'), s = t.objectStore('items');
+        s.getAllKeys().onsuccess = e => { ks = e.target.result; }; s.getAll().onsuccess = e => { bufs = e.target.result; };
+        t.oncomplete = () => ok(); t.onabort = () => no(t.error || new Error('읽기가 중단되었습니다'));
+      }); });
+      if (ks.length !== bufs.length) throw new Error('개수가 다름');
+      for (let i = 0; i < ks.length; i += 200) {
+        const got = await Promise.all(ks.slice(i, i + 200).map(async (id, k) => {
+          try { return { id, ...JSON.parse(td.decode(await dec(key, bufs[i + k], id + ':meta'))) }; }
+          catch (e) { return e.name === 'OperationError' ? null : 0; }
+        }));
+        for (const x of got) if (x) out.push(x); else if (x === 0) out.unread++;
+      }
+      return out;
+    } catch { out.length = 0; out.unread = 0; }
     for (const id of await keys('items')) {
       let buf;
       try { buf = await get('items', id); }
@@ -323,7 +341,8 @@ const Store = (() => {
   function planBackup(items, limit) {
     const parts = [[]]; let size = 0;
     for (const it of items) {
-      parts[parts.length - 1].push({ id: it.id, meta: true, n: it.chunks || 0 });
+      parts[parts.length - 1].push({ id: it.id, meta: true, n: it.chunks || 0, thin: !!it.thin });
+      if (it.thin) continue;   // 전에 백업한 것: 정보만 넣는다
       for (let i = 0; i < (it.chunks || 0); i++) {
         if (size + CHUNK > limit) { parts.push([]); size = 0; }
         parts[parts.length - 1].push({ id: it.id, i });
@@ -349,7 +368,7 @@ const Store = (() => {
       if (stopped()) throw new DOMException('중단', 'AbortError');
       const r = plan[p];
       if (r.meta) {
-        const m = await get('items', r.id), th = await get('thumbs', r.id);
+        const m = await get('items', r.id), th = r.thin ? null : await get('thumbs', r.id);
         if (m) add({ s: 'items', k: r.id, n: r.n }, m); else missing.add(r.id);
         if (m && th) add({ s: 'thumbs', k: r.id }, th);
       } else {
@@ -429,7 +448,7 @@ const Store = (() => {
         else { await removeItem(id); bad++; }
       }
       for (const id of filled) if (want.get(id) === await countChunks(id)) fixed++;
-      if (!cur) await put('kv', 'header', heads[0].header);
+      if (!cur) await put('kv', 'header', heads[heads.length - 1].header);   // 가장 나중 백업의 암호
     } finally { writing.clear(); }
     return { ok, bad, fixed };
   }
