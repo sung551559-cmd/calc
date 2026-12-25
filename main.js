@@ -180,7 +180,8 @@
   setInterval(() => {
     if (!S) return;
     const v = $('stage').querySelector('video');
-    if (job || cam.rec || (v && !v.paused && !v.ended)) { lastTouch = Date.now(); return; }
+    // 크게 보기에서 영상이 나오는 동안은 잠그지 않는다. 숏폼(작은 창)만 떠 있을 때는 보관함은 평소처럼 잠긴다.
+    if (job || cam.rec || (v && !v.paused && !v.ended && !$('viewer').hidden)) { lastTouch = Date.now(); return; }
     if (Date.now() - lastTouch > idleMs()) lock();
   }, 3000);
 
@@ -775,11 +776,15 @@
     viewRaf = 0;
     const v = $('camVideo'), c = $('camView');
     if ($('cam').hidden || !cam.stream) return;
+    // 카메라를 막 켰을 때는 영상 크기·방향이 첫 장면이 나온 뒤에야 정해지기도 한다(그래서 옆 여백이 생겼었다).
+    // 영상 크기나 화면 칸 크기가 바뀌면 그 자리에서 다시 잰다.
+    const key = v.videoWidth + 'x' + v.videoHeight + '@' + v.clientWidth + 'x' + v.clientHeight;
+    if (v.videoWidth && key !== cam.placed) { cam.placed = key; placeFrame(); }
     if (v.videoWidth && v.readyState >= 2 && c.width > 1) { try { c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); } catch { /* 다음 장면에 다시 */ } }
     viewRaf = requestAnimationFrame(drawView);
   }
   const startView = () => { if (!viewRaf) viewRaf = requestAnimationFrame(drawView); };
-  const stopView = () => { if (viewRaf) cancelAnimationFrame(viewRaf); viewRaf = 0; const c = $('camView'); c.width = c.height = 1; };
+  const stopView = () => { if (viewRaf) cancelAnimationFrame(viewRaf); viewRaf = 0; cam.placed = ''; const c = $('camView'); c.width = c.height = 1; };
   /* 밝기: 아이폰이 장면마다 밝기를 다르게 잡아서, 찍을 때 직접 고를 수 있게 한다. 사진에만 들어간다. */
   const brightOf = () => 1 + (cam.bright || 0) * 0.12;
   function viewFilter() {
@@ -1278,6 +1283,11 @@
     showItem();
   }
   function freeView() {
+    if (pip && $('stage').contains(pip.el)) {   // 다른 것을 크게 보면 숏폼 창은 닫는다
+      const p = pip; pip = null;
+      if (p.on) exitPip(p.el);
+      URL.revokeObjectURL(p.url);
+    }
     if (!V) return;
     const v = $('stage').querySelector('video');
     if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
@@ -1286,9 +1296,73 @@
   }
   function closeViewer() {
     const fromCam = V && V.fromCam;
-    freeView(); V = null; $('viewer').hidden = true; $('viewer').classList.remove('top'); $('vMemo').textContent = '';
+    if (pip && pip.on && $('stage').contains(pip.el)) V = null;   // 숏폼 창이 떠 있으면 영상은 그대로 두고 화면만 닫는다
+    else freeView();
+    V = null; $('viewer').hidden = true; $('viewer').classList.remove('top'); $('vMemo').textContent = '';
     if (fromCam && cam.stream) { camPause(false); setCamLast(latestShot()); }   // 카메라로 돌아간다
   }
+
+  /* ================= 숏폼(작은 창) =================
+     영상 하나를 통째로 풀어서(서비스워커·열쇠 없이도 나오게) 아이폰의 작은 창(PiP)으로 띄운다.
+     앱을 나가면 보관함은 평소처럼 잠기고, 작은 창의 영상 하나만 남는다. 작은 창을 닫으면 그 영상도 지운다. */
+  let pip = null;   // { el, url, id, on }
+  const PIP_MAX = 700 * 1048576;
+  const canPip = () => !!(document.pictureInPictureEnabled || HTMLVideoElement.prototype.webkitSupportsPresentationMode);
+  function exitPip(v) {
+    try {
+      if (document.pictureInPictureElement === v) document.exitPictureInPicture().catch(() => {});
+      else if (v.webkitSetPresentationMode && v.webkitPresentationMode === 'picture-in-picture') v.webkitSetPresentationMode('inline');
+    } catch { /* 이미 닫힘 */ }
+  }
+  function pipLeft(v) {
+    if (!pip || pip.el !== v || !pip.on) return;
+    pip.on = false;
+    if ($('viewer').hidden) {   // 크게 보기가 닫혀 있으면(또는 잠겼으면) 영상을 지운다
+      const p = pip; pip = null;
+      v.pause(); v.removeAttribute('src'); v.load();
+      if ($('stage').contains(v)) $('stage').replaceChildren();
+      URL.revokeObjectURL(p.url);
+    }
+  }
+  $('vPip').onclick = async () => {
+    if (!V || !S || job) return;
+    const me = S, v0 = V, it = V.list[V.i];
+    if (it.kind !== 'video') return;
+    if (it.size > PIP_MAX) return dlg({ title: '영상이 너무 큽니다', text: `숏폼(작은 창)은 ${sizeText(PIP_MAX)}까지 됩니다. 이 영상은 ${sizeText(it.size)}입니다.`, cancel: null });
+    const old = $('stage').querySelector('video'), at = old ? old.currentTime : 0;
+    if (old) old.pause();
+    const blob = await withJob(j => {
+      setProg('숏폼 준비 중', 0);
+      return Store.readBlob(me.key, it.id, it, p => setProg(null, p), () => j.stop).catch(() => null);
+    });
+    if (!blob || S !== me || V !== v0 || v0.list[v0.i] !== it) return;
+    freeView();
+    const url = URL.createObjectURL(blob), v = h('video', { controls: '', playsinline: '' });
+    v.addEventListener('enterpictureinpicture', () => { if (pip && pip.el === v) pip.on = true; });
+    v.addEventListener('leavepictureinpicture', () => pipLeft(v));
+    v.addEventListener('webkitpresentationmodechanged', () => {
+      if (!pip || pip.el !== v) return;
+      if (v.webkitPresentationMode === 'picture-in-picture') pip.on = true; else pipLeft(v);
+    });
+    pip = { el: v, url, id: it.id, on: false };
+    $('stage').replaceChildren(v); v.src = url;
+    await new Promise(r => { if (v.readyState >= 1) return r(); v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 6000); });
+    try { if (at) v.currentTime = at; } catch { /* 처음부터 */ }
+    // 작은 창은 단추를 누른 그 순간에만 열 수 있어서, 다 푼 다음 한 번 더 누르게 한다
+    const go = await dlg({
+      title: '숏폼 준비 완료', ok: '작은 창으로 보기',
+      text: '작은 창은 화면 구석으로 밀거나 크기를 바꿀 수 있고, 앱을 나가도 계속 나옵니다.\n\n보관함은 평소처럼 바로 잠기고, 이 영상 하나만 작은 창에 남습니다. 작은 창을 닫으면 이 영상도 지워집니다.'
+    });
+    if (!go || pip === null || pip.el !== v) return;
+    try {
+      v.play().catch(() => {});
+      if (v.requestPictureInPicture && document.pictureInPictureEnabled) await v.requestPictureInPicture();
+      else if (v.webkitSetPresentationMode) v.webkitSetPresentationMode('picture-in-picture');
+      else throw new Error('없음');
+    } catch {
+      await dlg({ title: '작은 창으로 볼 수 없습니다', text: '이 기기에서는 작은 창 보기가 안 됩니다. 영상은 여기서 그대로 볼 수 있습니다.', cancel: null });
+    }
+  };
   function fitImage() {
     const img = $('stage').querySelector('img');
     if (!img || !img.naturalWidth) return;
@@ -1306,6 +1380,7 @@
     freeView(); v.z = 1;
     const st = $('stage');
     $('vTitle').textContent = titleOf(v, it);
+    $('vPip').hidden = !(it.kind === 'video' && canPip());
     $('vMemo').textContent = it.kind === 'note' ? '' : (it.memo || '');
     const info = t => { const p = h('p', { class: 'info', text: t }); st.replaceChildren(p); return p; };
     const whole = async label => {
