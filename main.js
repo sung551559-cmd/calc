@@ -1,6 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
+  const APP_VER = 'v16';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -151,7 +152,8 @@
     if (fixed) toast(`${fixed}개를 사진·영상으로 바로잡았습니다`);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     // 지난번 가져오기가 끊겼으면 알려 준다: 잠겨서 멈춘 경우(lastImport) 또는 앱이 강제로 다시 시작된 경우(sessionStorage)
-    let li = lastImport, why = '보관함이 잠겨서 멈췄습니다(화면이 꺼졌거나 다른 앱으로 나감)', crashed = false;
+    let li = lastImport && { ...lastImport, name: lastImport.cur && lastImport.cur.name, size: lastImport.cur && lastImport.cur.size };
+    let why = '보관함이 잠겨서 멈췄습니다(화면이 꺼졌거나 다른 앱으로 나감)', crashed = false;
     if (!li) {
       try { const m = JSON.parse(sessionStorage.getItem('c1') || 'null'); if (m) li = { total: m.t, done: m.d, name: m.n, size: m.s }; } catch { /* 없음 */ }
       why = '앱이 저절로 다시 시작되어 끊겼습니다(아이폰이 메모리가 모자라 앱을 다시 켠 경우)';
@@ -167,6 +169,8 @@
         me.cfg.badFiles = [...new Set([...(me.cfg.badFiles || []), key])].slice(-200);
         saveCfg(me).catch(() => {});
         fileLine = `\n\n끊길 때 넣던 파일: ${li.name || '(이름 없음)'} (${sizeText(li.size || 0)})\n→ 이 파일 때문에 앱이 멈춘 것일 수 있어서, 다음 가져오기에서는 건너뜁니다.`;
+      } else if (li.name != null) {
+        fileLine = `\n\n멈출 때 넣던 파일: ${li.name || '(이름 없음)'} (${sizeText(li.size || 0)})`;
       }
       await dlg({
         title: '가져오기가 중간에 끊겼습니다', cancel: null,
@@ -794,28 +798,41 @@
         if (have.has(fileKey(f.name, f.size))) { skip++; run.done = n + 1; continue; }
         if (bad.has(fileKey(f.name, f.size))) { badSkipped.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)})`); run.done = n + 1; continue; }
         mark(f);   // 지금 이 파일을 넣는 중
+        run.cur = { name: f.name || '', size: f.size };
         const kind = kindOf(f);
         setProg(`${files.length}개 중 ${n + 1}번째를 암호화해서 넣는 중`, 0);
         let th = null, extra = {};
+        const timeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('시간 초과')), ms))]);
         try {
           // 아주 큰 사진(30MB 넘음, RAW·DNG·TIFF)과 큰 영상은 지금 작은 그림을 만들지 않는다. 통째로 풀다가 앱이 죽을 수 있다.
           const heavyImg = f.size > 30 * 1048576 || /^(DNG|RAW|TIF|TIFF|ARW|CR2|NEF)$/.test(ext(f));
-          const r = kind === 'image' && !heavyImg ? await thumbImage(f) : kind === 'video' && f.size <= 150 * 1048576 ? await thumbVideo(f) : null;
+          const r = kind === 'image' && !heavyImg ? await timeout(thumbImage(f), 15000) : kind === 'video' && f.size <= 150 * 1048576 ? await thumbVideo(f) : null;
           if (r) { th = r.bytes; extra = r.extra; }
         } catch { /* 작은 그림을 못 만들어도 넣기는 계속한다 */ }
         const type = f.type || (kind === 'video' ? 'video/quicktime' : kind === 'image' ? 'image/jpeg' : 'application/octet-stream');
         const meta = { kind, name: f.name || '', type, added: Date.now(), folder: view.folder || '', ...extra };
+        // 파일 내용을 읽는 데서 영영 멈추는 경우가 있다(아이클라우드에만 원본이 있는 항목 등).
+        // 45초 동안 조금도 진행되지 않으면 그 파일은 포기하고 다음으로 넘어간다.
+        let last = Date.now(), stalled = false, tick = 0;
         try {
-          const id = await Store.addFile(me.key, f, meta, th, p => setProg(null, p), () => j.stop);
+          const add = Store.addFile(me.key, f, meta, th, p => { last = Date.now(); setProg(null, p); }, () => j.stop || stalled);
+          const watch = new Promise((_, no) => {
+            tick = setInterval(() => {
+              if (j.stop) return;
+              if (Date.now() - last > 45000) { stalled = true; no(Object.assign(new Error('45초 넘게 멈춤'), { name: 'StallError' })); }
+            }, 1000);
+          });
+          const id = await Promise.race([add, watch]);
           me.items.unshift({ id, ...meta, size: f.size, chunks: Math.ceil(f.size / Store.CHUNK) });
           have.add(fileKey(f.name, f.size));
           ok++; run.ok = ok;
         } catch (e) {
-          if (e.name === 'AbortError') { stopped = true; break; }
+          if (e.name === 'AbortError' && !stalled) { stopped = true; break; }
           if (e.name === 'QuotaExceededError') full = true;
-          failed.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)}, ${e.name || '오류'})`);
-        }
-        run.done = n + 1; mark(null);
+          if (e.name === 'StallError') failed.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)}) — 읽다가 멈춤. 아이클라우드에만 원본이 있는 항목일 수 있습니다`);
+          else failed.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)}, ${e.name || '오류'})`);
+        } finally { clearInterval(tick); }
+        run.done = n + 1; run.cur = null; mark(null);
         await new Promise(r => setTimeout(r, 30));   // 다 쓴 메모리를 정리할 틈을 준다
       }
       if (j.stop) stopped = true;
@@ -1475,6 +1492,11 @@
       if (v.webkitPresentationMode === 'picture-in-picture') pip.on = true; else pipLeft(v);
     });
   }
+  /* 아이폰이 왜 거절하는지 알아내려고 확인 정보를 함께 보여 준다 */
+  function pipDiag() {
+    const v = pip && pip.el, w = v && v.webkitSupportsPresentationMode;
+    return `[${APP_VER} · 이 영상 작은창 지원: ${w ? v.webkitSupportsPresentationMode('picture-in-picture') : '확인불가'} · 표준: ${!!document.pictureInPictureEnabled} · 홈화면앱: ${!!navigator.standalone} · ${v && v.srcObject ? '실시간' : '파일'}]`;
+  }
   let pipErr = null;
   function pipFailed(why) {
     if (pipErr) return;
@@ -1483,7 +1505,7 @@
       const w = pipErr; pipErr = null;
       dlg({
         title: '작은 창으로 볼 수 없습니다', cancel: null,
-        text: '아이폰이 작은 창을 허락하지 않았습니다.\n\n다른 방법: 영상이면 재생한 뒤 전체 화면으로 키우고, 왼쪽 위 작은 창 단추를 눌러 보세요.\n\n(원인 기록: ' + w + ')'
+        text: '아이폰이 작은 창을 허락하지 않았습니다.\n\n다른 방법: 영상이면 재생한 뒤 전체 화면으로 키우고, 왼쪽 위 작은 창 단추를 눌러 보세요.\n\n(원인 기록: ' + w + ')\n' + pipDiag()
       });
     }, 50);
   }
@@ -1745,7 +1767,7 @@
   }
 
   /* ================= 설정 ================= */
-  $('bMenu').onclick = () => sheet('설정', [
+  $('bMenu').onclick = () => sheet(`설정 · ${APP_VER}`, [
     ['암호 바꾸기', changePass],
     ['가짜 암호 만들기 · 바꾸기', setDecoy],
     [`자동 잠금: ${(S.cfg.idle || 3)}분 동안 안 만지면`, setIdle],
