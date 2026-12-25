@@ -151,17 +151,28 @@
     if (fixed) toast(`${fixed}개를 사진·영상으로 바로잡았습니다`);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     // 지난번 가져오기가 끊겼으면 알려 준다: 잠겨서 멈춘 경우(lastImport) 또는 앱이 강제로 다시 시작된 경우(sessionStorage)
-    let li = lastImport, why = '보관함이 잠겨서 멈췄습니다(화면이 꺼졌거나 다른 앱으로 나감)';
+    let li = lastImport, why = '보관함이 잠겨서 멈췄습니다(화면이 꺼졌거나 다른 앱으로 나감)', crashed = false;
     if (!li) {
-      try { const m = JSON.parse(sessionStorage.getItem('c1') || 'null'); if (m) li = { total: m.t, done: m.d }; } catch { /* 없음 */ }
-      why = '앱이 저절로 다시 시작되어 끊겼습니다(한꺼번에 많이 넣을 때 아이폰이 메모리가 모자라 앱을 다시 켜는 경우)';
+      try { const m = JSON.parse(sessionStorage.getItem('c1') || 'null'); if (m) li = { total: m.t, done: m.d, name: m.n, size: m.s }; } catch { /* 없음 */ }
+      why = '앱이 저절로 다시 시작되어 끊겼습니다(아이폰이 메모리가 모자라 앱을 다시 켠 경우)';
+      crashed = true;
     }
     lastImport = null;
     try { sessionStorage.removeItem('c1'); } catch { /* 없어도 된다 */ }
-    if (li && li.done < li.total) await dlg({
-      title: '가져오기가 중간에 끊겼습니다', cancel: null,
-      text: `${li.total}개 중 ${li.done}개째쯤에서 ${why}.\n\n"사진첩에서 가져오기"로 같은 것을 다시 고르면, 이미 들어간 것은 건너뛰고 나머지만 넣습니다. 그래도 끊기면 30개쯤씩 나눠서 골라 주세요. 넣는 동안에는 화면을 켜 둔 채 기다려 주세요.`
-    });
+    if (li && li.done < li.total) {
+      let fileLine = '';
+      if (crashed && li.name != null) {
+        // 앱을 죽게 만든 파일은 다음 가져오기에서 건너뛰도록 (암호화된 설정에) 적어 둔다
+        const key = fileKey(li.name, li.size);
+        me.cfg.badFiles = [...new Set([...(me.cfg.badFiles || []), key])].slice(-200);
+        saveCfg(me).catch(() => {});
+        fileLine = `\n\n끊길 때 넣던 파일: ${li.name || '(이름 없음)'} (${sizeText(li.size || 0)})\n→ 이 파일 때문에 앱이 멈춘 것일 수 있어서, 다음 가져오기에서는 건너뜁니다.`;
+      }
+      await dlg({
+        title: '가져오기가 중간에 끊겼습니다', cancel: null,
+        text: `${li.total}개 중 ${li.done + 1}번째를 넣다가 ${why}.${fileLine}\n\n"사진첩에서 가져오기"로 같은 것을 다시 고르면, 이미 들어간 것은 건너뛰고 나머지만 넣습니다. 넣는 동안에는 화면을 켜 둔 채 기다려 주세요.`
+      });
+    }
   }
   async function reload(me) {
     const all = await Store.list(me.key);
@@ -760,7 +771,7 @@
     if (f.type.startsWith('image/')) return 'image';
     if (f.type.startsWith('video/')) return 'video';
     if (/\.(mov|mp4|m4v|3gp|hevc)$/i.test(f.name || '')) return 'video';      // 종류가 비어서 오는 경우
-    if (/\.(jpe?g|png|gif|heic|heif|webp)$/i.test(f.name || '')) return 'image';
+    if (/\.(jpe?g|png|gif|heic|heif|webp|dng|tiff?|avif)$/i.test(f.name || '')) return 'image';
     return 'file';
   };
   async function importFiles(files, fromLibrary) {
@@ -769,20 +780,27 @@
     // 이미 들어 있는 것(이름과 크기가 같은 것)은 건너뛴다. 빠진 것을 채우려고 같은 것을 다시 골라도 겹치지 않는다.
     const have = new Set(me.items.map(i => fileKey(i.name, i.size)));
     let ok = 0, skip = 0, full = false, stopped = false;
-    const failed = [], run = lastImport = { total: files.length, done: 0, ok: 0 };
-    // 앱이 강제로 다시 시작돼도 "몇 개에서 끊겼는지" 알려 줄 수 있게 숫자만 잠깐 적어 둔다(앱을 끄면 지워진다)
-    const mark = () => { try { sessionStorage.setItem('c1', JSON.stringify({ t: run.total, d: run.done })); } catch { /* 없어도 된다 */ } };
-    mark();
+    const failed = [], badSkipped = [], run = lastImport = { total: files.length, done: 0, ok: 0 };
+    const bad = new Set(me.cfg.badFiles || []);   // 지난번에 앱을 멈추게 한 파일
+    const ext = f => ((f.name || '').match(/\.(\w{1,5})$/) || [, '?'])[1].toUpperCase();
+    const byExt = {};
+    for (const f of files) byExt[ext(f)] = (byExt[ext(f)] || 0) + 1;
+    // 앱이 강제로 다시 시작돼도 "몇 번째, 어느 파일에서 끊겼는지" 알려 줄 수 있게 잠깐 적어 둔다(앱을 끄면 지워진다)
+    const mark = f => { try { sessionStorage.setItem('c1', JSON.stringify({ t: run.total, d: run.done, n: f ? f.name || '' : null, s: f ? f.size : 0 })); } catch { /* 없어도 된다 */ } };
+    mark(null);
     await withJob(async j => {
       for (let n = 0; n < files.length && !j.stop && !full; n++) {
         const f = files[n];
         if (have.has(fileKey(f.name, f.size))) { skip++; run.done = n + 1; continue; }
+        if (bad.has(fileKey(f.name, f.size))) { badSkipped.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)})`); run.done = n + 1; continue; }
+        mark(f);   // 지금 이 파일을 넣는 중
         const kind = kindOf(f);
         setProg(`${files.length}개 중 ${n + 1}번째를 암호화해서 넣는 중`, 0);
         let th = null, extra = {};
         try {
-          // 아주 큰 영상은 지금 작은 그림을 만들지 않는다(메모리). 볼 때 따로 만든다.
-          const r = kind === 'image' ? await thumbImage(f) : kind === 'video' && f.size <= 150 * 1048576 ? await thumbVideo(f) : null;
+          // 아주 큰 사진(30MB 넘음, RAW·DNG·TIFF)과 큰 영상은 지금 작은 그림을 만들지 않는다. 통째로 풀다가 앱이 죽을 수 있다.
+          const heavyImg = f.size > 30 * 1048576 || /^(DNG|RAW|TIF|TIFF|ARW|CR2|NEF)$/.test(ext(f));
+          const r = kind === 'image' && !heavyImg ? await thumbImage(f) : kind === 'video' && f.size <= 150 * 1048576 ? await thumbVideo(f) : null;
           if (r) { th = r.bytes; extra = r.extra; }
         } catch { /* 작은 그림을 못 만들어도 넣기는 계속한다 */ }
         const type = f.type || (kind === 'video' ? 'video/quicktime' : kind === 'image' ? 'image/jpeg' : 'application/octet-stream');
@@ -795,9 +813,9 @@
         } catch (e) {
           if (e.name === 'AbortError') { stopped = true; break; }
           if (e.name === 'QuotaExceededError') full = true;
-          failed.push(f.name || `${n + 1}번째`);
+          failed.push(`${f.name || (n + 1) + '번째'} (${sizeText(f.size)}, ${e.name || '오류'})`);
         }
-        run.done = n + 1; mark();
+        run.done = n + 1; mark(null);
         await new Promise(r => setTimeout(r, 30));   // 다 쓴 메모리를 정리할 틈을 준다
       }
       if (j.stop) stopped = true;
@@ -806,9 +824,10 @@
     lastImport = null;
     try { sessionStorage.removeItem('c1'); } catch { /* 없어도 된다 */ }
     render();
-    const lines = [`아이폰이 넘겨준 것: ${files.length}개`, `새로 넣음: ${ok}개`];
+    const lines = [`아이폰이 넘겨준 것: ${files.length}개 (${Object.entries(byExt).map(([k, v]) => `${k} ${v}`).join(' · ')})`, `새로 넣음: ${ok}개`];
     if (skip) lines.push(`이미 있어서 건너뜀: ${skip}개`);
-    if (failed.length) lines.push(`못 넣음: ${failed.length}개 (${failed.slice(0, 5).join(', ')}${failed.length > 5 ? ' 외' : ''})`);
+    if (badSkipped.length) lines.push(`지난번에 앱을 멈추게 해서 건너뜀: ${badSkipped.length}개\n  - ${badSkipped.join('\n  - ')}`);
+    if (failed.length) lines.push(`못 넣음: ${failed.length}개\n  - ${failed.join('\n  - ')}`);
     if (full) lines.push('아이폰 저장 공간이 부족해서 멈췄습니다.');
     if (stopped && !full) lines.push(`중간에 그만두어서 ${files.length - run.done}개는 넣지 않았습니다.`);
     lines.push('\n고른 개수보다 "아이폰이 넘겨준 것"이 적으면, 아이폰이 일부를 넘겨주지 않은 것입니다(아이클라우드에만 있는 원본, 준비가 덜 된 영상 등). 같은 것을 다시 고르면 빠진 것만 들어옵니다.');
@@ -1487,23 +1506,45 @@
     }, 1500);
   }
   const waitMeta = v => new Promise(r => { if (v.readyState >= 1) return r(); v.onloadedmetadata = r; v.onerror = r; setTimeout(r, 6000); });
-  /* 사진·GIF: 캔버스에 그리고 그 캔버스를 영상처럼 내보낸다. GIF는 계속 다시 그려서 움직이게 한다. */
+  /* 사진·GIF: 아이폰은 캔버스 실시간 영상(srcObject)을 작은 창에 못 띄운다(NotSupportedError, 2026-12-25 확인).
+     그래서 캔버스에 그리는 모습을 잠깐 녹화해 "진짜 영상 파일"로 만든 뒤 되풀이 재생한다.
+     사진은 1.5초, GIF는 6초 녹화(GIF는 그동안 움직이는 대로 담긴다). */
   async function photoAsVideo(blob, isAnim) {
-    const url = URL.createObjectURL(blob), img = new Image();
-    img.src = url; await img.decode();
-    const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
-    const c = document.createElement('canvas');
-    c.width = Math.max(2, Math.round(img.naturalWidth * k) & ~1); c.height = Math.max(2, Math.round(img.naturalHeight * k) & ~1);
-    const g = c.getContext('2d');
-    const draw = () => { try { g.drawImage(img, 0, 0, c.width, c.height); } catch { /* 다음에 */ } };
-    draw();
-    if (!c.captureStream) { URL.revokeObjectURL(url); throw new Error('captureStream 없음'); }
-    const st = c.captureStream(isAnim ? 15 : 2);
-    const timer = setInterval(draw, isAnim ? 66 : 500);   // 정지 사진도 가끔 다시 그려야 영상이 멈추지 않는다
-    const v = h('video', { playsinline: '', muted: '', autoplay: '' });
-    v.muted = true; v.srcObject = st;
-    const stop = () => { clearInterval(timer); for (const t of st.getTracks()) t.stop(); img.removeAttribute('src'); c.width = c.height = 0; };
-    return { v, url, stop };
+    const src = URL.createObjectURL(blob), img = new Image();
+    let c = null, st = null, timer = 0;
+    try {
+      img.src = src; await img.decode();
+      const k = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+      c = document.createElement('canvas');
+      c.width = Math.max(2, Math.round(img.naturalWidth * k) & ~1); c.height = Math.max(2, Math.round(img.naturalHeight * k) & ~1);
+      const g = c.getContext('2d');
+      const draw = () => { try { g.drawImage(img, 0, 0, c.width, c.height); } catch { /* 다음에 */ } };
+      draw();
+      if (!c.captureStream || !window.MediaRecorder) throw new Error('녹화 기능 없음');
+      st = c.captureStream(isAnim ? 20 : 10);
+      timer = setInterval(draw, isAnim ? 50 : 100);
+      const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm'].find(m => MediaRecorder.isTypeSupported(m)) || '';
+      const rec = new MediaRecorder(st, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: 4e6 });
+      const parts = [];
+      rec.ondataavailable = e => { if (e.data && e.data.size) parts.push(e.data); };
+      const done = new Promise(r => { rec.onstop = r; });
+      rec.start(500);
+      const ms = isAnim ? 6000 : 1500, t0 = Date.now();
+      while (Date.now() - t0 < ms) { setProg(null, (Date.now() - t0) / ms); await new Promise(r => setTimeout(r, 100)); }
+      rec.stop(); await done;
+      const type = (rec.mimeType || mime || 'video/mp4').split(';')[0];
+      const out = new Blob(parts, { type });
+      if (!out.size) throw new Error('녹화된 것이 없음');
+      const url = URL.createObjectURL(out);
+      const v = h('video', { playsinline: '', muted: '', loop: '' });
+      v.muted = true; v.loop = true; v.src = url;
+      return { v, url, stop: null };
+    } finally {
+      clearInterval(timer);
+      if (st) for (const t of st.getTracks()) t.stop();
+      img.removeAttribute('src'); URL.revokeObjectURL(src);
+      if (c) c.width = c.height = 0;
+    }
   }
   $('vPip').onclick = async () => {
     if (!V || !S || job) return;
@@ -1527,8 +1568,13 @@
       url = URL.createObjectURL(blob); v = h('video', { controls: '', playsinline: '' });
       v.src = url;
     } else {
-      try { ({ v, url, stop } = await photoAsVideo(blob, isGif(it))); }
-      catch (e) { showItem(); return dlg({ title: '숏폼을 만들 수 없습니다', text: '이 기기에서는 사진을 작은 창용으로 바꿀 수 없습니다.\n(원인 기록: ' + ((e && e.message) || e) + ')', cancel: null }); }
+      let err = null;
+      await withJob(async () => {
+        setProg(isGif(it) ? 'GIF를 숏폼용 영상으로 만드는 중' : '사진을 숏폼용 영상으로 만드는 중', 0);
+        try { ({ v, url, stop } = await photoAsVideo(blob, isGif(it))); } catch (e) { err = e; }
+      });
+      if (S !== me || V !== v0) { if (url) URL.revokeObjectURL(url); return; }
+      if (err || !v) { showItem(); return dlg({ title: '숏폼을 만들 수 없습니다', text: '이 기기에서는 사진을 작은 창용 영상으로 바꿀 수 없습니다.\n(원인 기록: ' + ((err && err.message) || err) + ')', cancel: null }); }
     }
     watchPip(v);
     pip = { el: v, url, id: it.id, on: false, stop };
