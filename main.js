@@ -145,8 +145,18 @@
     await reload(me);
     if (S !== me) return;
     view.page = 'all'; view.kind = 'all'; view.folder = ''; view.sel = null;
+    const fixed = await repairItems(me).catch(() => 0);
+    if (S !== me) return;
     resetCalc(); show('album'); render();
+    if (fixed) toast(`${fixed}개를 사진·영상으로 바로잡았습니다`);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    if (lastImport) {   // 지난번 가져오기가 잠겨서 멈췄으면 알려 준다
+      const li = lastImport; lastImport = null;
+      if (li.done < li.total) await dlg({
+        title: '가져오기가 중간에 멈췄습니다', cancel: null,
+        text: `${li.total}개 중 ${li.done}개까지 하다가 보관함이 잠겨서 멈췄습니다(화면이 꺼졌거나 다른 앱으로 나감).\n\n"사진첩에서 가져오기"로 같은 것을 다시 고르면, 이미 들어간 것은 건너뛰고 나머지만 넣습니다. 넣는 동안에는 화면을 켜 둔 채 기다려 주세요.`
+      });
+    }
   }
   async function reload(me) {
     const all = await Store.list(me.key);
@@ -221,9 +231,49 @@
   }
   async function loadThumb(t) {
     const me = S; if (!me) return;
-    const u = await thumbUrl(me, t.dataset.id);
+    let u = await thumbUrl(me, t.dataset.id);
+    if (!u && S === me) u = await remakeThumb(me, t.dataset.id);
     const img = t.querySelector('img');
     if (u && img) img.src = u;
+  }
+  /* 작은 그림이 없는 사진·영상(긴 영상은 넣을 때 시간이 모자라 못 만들기도 한다)은 볼 때 한 번 만들어 저장한다. 하나씩 차례로. */
+  let thumbQ = Promise.resolve();
+  const thumbTried = new Set();
+  function remakeThumb(me, id) {
+    const it = me.items.find(x => x.id === id);
+    if (!it || (it.kind !== 'image' && it.kind !== 'video') || thumbTried.has(id)) return Promise.resolve(null);
+    thumbTried.add(id);
+    const p = thumbQ.then(async () => {
+      if (S !== me) return null;
+      let r = null;
+      try {
+        if (it.kind === 'video' && navigator.serviceWorker && navigator.serviceWorker.controller) r = await thumbVideoUrl('./m/' + id, false, 15000);
+        else if (it.size <= 200 * 1048576) {
+          const b = await Store.readBlob(me.key, id, it);
+          r = it.kind === 'image' ? await thumbImage(b) : await thumbVideoUrl(URL.createObjectURL(b), true, 15000);
+        }
+      } catch { r = null; }
+      if (!r || !r.bytes || S !== me) return null;
+      await Store.putThumb(me.key, id, r.bytes);
+      if (r.extra && !it.dur && r.extra.dur) { Object.assign(it, r.extra); await saveMeta(it, me); }
+      return thumbUrl(me, id);
+    });
+    thumbQ = p.catch(() => null);
+    return p;
+  }
+  /* 종류 없이 들어온 것(이름이 .MOV·.JPG 인데 "파일"로 분류된 것)을 사진·영상으로 바로잡는다. */
+  async function repairItems(me) {
+    let n = 0;
+    for (const it of me.items) {
+      if (it.kind !== 'file') continue;
+      const k = kindOf({ type: it.type === 'application/octet-stream' ? '' : (it.type || ''), name: it.name });
+      if (k === 'file') continue;
+      it.kind = k;
+      if (!it.type || it.type === 'application/octet-stream') it.type = k === 'video' ? 'video/quicktime' : 'image/jpeg';
+      await saveMeta(it, me); n++;
+      if (S !== me) break;
+    }
+    return n;
   }
   function tile(it) {
     const t = h('button', { type: 'button', class: 'tile ' + it.kind, data: { id: it.id } });
@@ -662,13 +712,14 @@
       return { bytes: await shrink(img, img.naturalWidth, img.naturalHeight), extra: { w: img.naturalWidth, h: img.naturalHeight } };
     } finally { URL.revokeObjectURL(u); }
   }
-  function thumbVideo(f) {
+  const thumbVideo = f => thumbVideoUrl(URL.createObjectURL(f), true, 7000);
+  function thumbVideoUrl(u, revoke, wait) {
     return new Promise(res => {
-      const u = URL.createObjectURL(f), v = document.createElement('video');
+      const v = document.createElement('video');
       let done = false;
       const dur = () => isFinite(v.duration) ? v.duration : 0;
-      const end = r => { if (done) return; done = true; clearTimeout(t); v.removeAttribute('src'); v.load(); URL.revokeObjectURL(u); res(r); };
-      const t = setTimeout(() => end({ bytes: null, extra: { dur: dur() } }), 7000);
+      const end = r => { if (done) return; done = true; clearTimeout(t); v.removeAttribute('src'); v.load(); if (revoke) URL.revokeObjectURL(u); res(r); };
+      const t = setTimeout(() => end({ bytes: null, extra: { dur: dur() } }), wait);
       v.muted = true; v.playsInline = true; v.preload = 'auto';
       v.onloadeddata = () => { v.currentTime = Math.min(1, dur() / 2); };
       v.onseeked = async () => {
@@ -679,37 +730,59 @@
       v.src = u; v.load();
     });
   }
+  /* 가져오다 잠기면(화면 꺼짐·다른 앱) 멈춘다. 다음에 열 때 몇 개에서 멈췄는지 알려 주려고 적어 둔다. */
+  let lastImport = null;   // { total, done, ok }
+  const fileKey = (name, size) => (name || '') + '|' + size;
+  const kindOf = f => {
+    if (f.type.startsWith('image/')) return 'image';
+    if (f.type.startsWith('video/')) return 'video';
+    if (/\.(mov|mp4|m4v|3gp|hevc)$/i.test(f.name || '')) return 'video';      // 종류가 비어서 오는 경우
+    if (/\.(jpe?g|png|gif|heic|heif|webp)$/i.test(f.name || '')) return 'image';
+    return 'file';
+  };
   async function importFiles(files, fromLibrary) {
     if (!S || job) return;
     const me = S;
-    let ok = 0, fail = 0, full = false;
+    // 이미 들어 있는 것(이름과 크기가 같은 것)은 건너뛴다. 빠진 것을 채우려고 같은 것을 다시 골라도 겹치지 않는다.
+    const have = new Set(me.items.map(i => fileKey(i.name, i.size)));
+    let ok = 0, skip = 0, full = false, stopped = false;
+    const failed = [], run = lastImport = { total: files.length, done: 0, ok: 0 };
     await withJob(async j => {
       for (let n = 0; n < files.length && !j.stop && !full; n++) {
         const f = files[n];
-        const kind = f.type.startsWith('image/') ? 'image' : f.type.startsWith('video/') ? 'video' : 'file';
+        if (have.has(fileKey(f.name, f.size))) { skip++; run.done = n + 1; continue; }
+        const kind = kindOf(f);
         setProg(`${files.length}개 중 ${n + 1}번째를 암호화해서 넣는 중`, 0);
         let th = null, extra = {};
         try {
           const r = kind === 'image' ? await thumbImage(f) : kind === 'video' ? await thumbVideo(f) : null;
           if (r) { th = r.bytes; extra = r.extra; }
         } catch { /* 작은 그림을 못 만들어도 넣기는 계속한다 */ }
-        const meta = { kind, name: f.name || '', type: f.type || 'application/octet-stream', added: Date.now(), folder: view.folder || '', ...extra };
+        const type = f.type || (kind === 'video' ? 'video/quicktime' : kind === 'image' ? 'image/jpeg' : 'application/octet-stream');
+        const meta = { kind, name: f.name || '', type, added: Date.now(), folder: view.folder || '', ...extra };
         try {
           const id = await Store.addFile(me.key, f, meta, th, p => setProg(null, p), () => j.stop);
           me.items.unshift({ id, ...meta, size: f.size, chunks: Math.ceil(f.size / Store.CHUNK) });
-          ok++;
+          have.add(fileKey(f.name, f.size));
+          ok++; run.ok = ok;
         } catch (e) {
-          if (e.name === 'AbortError') break;
+          if (e.name === 'AbortError') { stopped = true; break; }
           if (e.name === 'QuotaExceededError') full = true;
-          fail++;
+          failed.push(f.name || `${n + 1}번째`);
         }
+        run.done = n + 1;
       }
+      if (j.stop) stopped = true;
     });
-    if (S !== me) return;
+    if (S !== me) return;   // 도중에 잠김: 다음에 열 때 enter()가 알려 준다
+    lastImport = null;
     render();
-    const lines = [`${ok}개를 넣었습니다.`];
-    if (fail) lines.push(`${fail}개는 넣지 못했습니다.`);
-    if (full) lines.push('아이폰 저장 공간이 부족합니다.');
+    const lines = [`아이폰이 넘겨준 것: ${files.length}개`, `새로 넣음: ${ok}개`];
+    if (skip) lines.push(`이미 있어서 건너뜀: ${skip}개`);
+    if (failed.length) lines.push(`못 넣음: ${failed.length}개 (${failed.slice(0, 5).join(', ')}${failed.length > 5 ? ' 외' : ''})`);
+    if (full) lines.push('아이폰 저장 공간이 부족해서 멈췄습니다.');
+    if (stopped && !full) lines.push(`중간에 그만두어서 ${files.length - run.done}개는 넣지 않았습니다.`);
+    lines.push('\n고른 개수보다 "아이폰이 넘겨준 것"이 적으면, 아이폰이 일부를 넘겨주지 않은 것입니다(아이클라우드에만 있는 원본, 준비가 덜 된 영상 등). 같은 것을 다시 고르면 빠진 것만 들어옵니다.');
     if (ok && fromLibrary) lines.push('\n기본 사진첩이나 파일 앱에 남아 있는 원본은 직접 지워야 합니다. 사진첩의 "최근 삭제된 항목"에서도 지워야 완전히 없어집니다.');
     await dlg({ title: '넣기 끝', text: lines.join('\n'), cancel: null });
   }
@@ -1586,7 +1659,11 @@
     try {
       const e = await navigator.storage.estimate();
       const kept = navigator.storage.persisted ? await navigator.storage.persisted() : false;
-      t = `지금 쓰는 양: ${sizeText(e.usage || 0)}\n쓸 수 있는 양: 약 ${sizeText(e.quota || 0)}\n보관 ${S.items.length}개\n\n` +
+      const c = k => S.items.filter(k).length;
+      const raw = (await Store.keys('items')).length;   // 저장소에 들어 있는 항목 전부(가짜 보관함 것·설정 포함)
+      t = `지금 쓰는 양: ${sizeText(e.usage || 0)}\n쓸 수 있는 양: 약 ${sizeText(e.quota || 0)}\n\n` +
+        `보관 ${S.items.length}개 — 사진 ${c(i => i.kind === 'image' && !isGif(i))} · GIF ${c(isGif)} · 영상 ${c(i => i.kind === 'video')} · 메모 ${c(i => i.kind === 'note')} · 파일 ${c(i => i.kind === 'file')}\n` +
+        `저장소 안의 항목 수: ${raw}개 (설정·가짜 보관함 것 포함)\n\n` +
         (kept ? '아이폰이 이 자료를 함부로 지우지 않도록 설정되어 있습니다.' : '아이폰이 공간이 모자랄 때 이 자료를 지울 수도 있습니다. 백업을 꼭 만들어 두세요.');
     } catch { /* 그대로 둔다 */ }
     await dlg({ title: '저장 공간', text: t, cancel: null });
