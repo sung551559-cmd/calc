@@ -145,6 +145,15 @@ const Store = (() => {
   /* ---------- 항목 ---------- */
   const putMeta = async (key, id, meta) =>
     put('items', id, await enc(key, te.encode(JSON.stringify(meta)), id + ':meta'));
+  /* 이미 있는 항목의 정보만 고친다. 그 사이에 지워졌으면 아무것도 하지 않는다(지운 사진이 빈 껍데기로 되살아나던 문제). */
+  const updateMeta = async (key, id, meta) => {
+    const buf = await enc(key, te.encode(JSON.stringify(meta)), id + ':meta');
+    return (await tx(['items'], 'readwrite', t => {
+      const s = t.objectStore('items'), r = s.getKey(id);
+      r.addEventListener('success', () => { if (r.result !== undefined) s.put(buf, id); });
+      return r;
+    })) !== undefined;
+  };
   async function getMeta(key, id) {
     const buf = await get('items', id);
     return buf ? JSON.parse(td.decode(await dec(key, buf, id + ':meta'))) : null;
@@ -239,6 +248,14 @@ const Store = (() => {
     try { return JSON.parse(td.decode(await dec(key, buf, 'run'))); } catch { return null; }
   }
   const clearRun = () => tx(['kv'], 'readwrite', t => { t.objectStore('kv').delete('run'); });
+  /* 쓰다 만 메모·설명. 잠겨도 글이 사라지지 않게 암호화해서 둔다. */
+  const putDraft = async (key, d) => put('kv', 'draft', await enc(key, te.encode(JSON.stringify(d)), 'draft'));
+  async function getDraft(key) {
+    const buf = await get('kv', 'draft');
+    if (!buf) return null;
+    try { return JSON.parse(td.decode(await dec(key, buf, 'draft'))); } catch { return null; }
+  }
+  const clearDraft = () => tx(['kv'], 'readwrite', t => { t.objectStore('kv').delete('draft'); });
   /* 녹화처럼 조금씩 들어오는 것을 받는 대로 저장한다. 1MB가 찰 때마다 목록 정보도 고쳐 써서,
      중간에 끊겨도 그때까지 찍힌 부분은 남는다. */
   function writer(key, thumb) {
@@ -418,8 +435,8 @@ const Store = (() => {
   }
 
   return {
-    CHUNK, MIN_PASS, header, create, unlock, changePass, setDecoy, list, putMeta, getMeta, putThumb, getThumb,
+    CHUNK, MIN_PASS, header, create, unlock, changePass, setDecoy, list, putMeta, updateMeta, getMeta, putThumb, getThumb,
     addFile, writer, getChunk, readBlob, removeItem, sweep, planBackup, makeBackup, restore, newId, get, keys,
-    sameAs, verify, countChunks, putRun, getRun, clearRun, busy: () => writing.size > 0
+    sameAs, verify, countChunks, putRun, getRun, clearRun, putDraft, getDraft, clearDraft, busy: () => writing.size > 0
   };
 })();

@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v18';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v19';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -165,6 +165,7 @@
       const n = dropped; dropped = 0;
       await dlg({ title: '아까 고른 것은 안 들어갔습니다', text: `고르는 사이에 보관함이 잠겨서 ${n}개를 하나도 넣지 못했습니다. 다시 골라 주세요.`, cancel: null });
     }
+    if (S === me) await offerDraft(me);
   }
   async function reload(me) {
     const all = await Store.list(me.key);
@@ -181,12 +182,15 @@
   }
   function lock() {
     if (job) job.stop = true;
+    keepDraft(S);
     if (S) for (const u of S.urls.values()) URL.revokeObjectURL(u);
     S = null; view.sel = null;
     for (const e of document.querySelectorAll('.fly')) e.remove();
     closeViewer(); closeSheet(); closeDlg(null); closeCam();
     $('prog').hidden = true;
     $('grid').replaceChildren(); $('albums').replaceChildren();
+    clearTimeout(toastT); if ($('toast')) $('toast').remove();   // 앨범 이름이 적힌 알림이 계산기 위에 남지 않게
+    for (const id of ['title', 'mini', 'sub', 'vTitle']) $(id).textContent = '';
     if (C.ask) { C.ask.back = hasVault ? 'calc' : 'setup'; endAsk(null); }
     resetCalc();
     if (hasVault) show('calc');
@@ -633,20 +637,24 @@
     g.addEventListener('touchmove', e => { if (d && d.on) e.preventDefault(); }, { passive: false });
   }
   // me: 작업을 시작할 때의 보관함. 도중에 잠겨도 그 보관함 열쇠로 끝까지 저장해서 반쯤 바뀐 채 남지 않게 한다.
-  const saveMeta = (it, me = S) => { const { id, ...m } = it; return Store.putMeta(me.key, id, m); };
+  const saveMeta = (it, me = S) => { const { id, ...m } = it; return Store.updateMeta(me.key, id, m); };
   async function saveCfg(me = S) {
     if (!me.cfgId) me.cfgId = Store.newId();
     const { id, ...m } = me.cfg;
     await Store.putMeta(me.key, me.cfgId, { ...m, kind: 'cfg' });
   }
   async function removeItems(ids) {
-    const me = S;
-    for (const id of ids) {
-      await Store.removeItem(id);
-      const u = me.urls.get(id); if (u) { URL.revokeObjectURL(u); me.urls.delete(id); }
-      me.items = me.items.filter(x => x.id !== id);
-    }
+    const me = S; let n = 0;   // 돌려주는 값: 정말로 지운 수
+    try {
+      for (const id of ids) {
+        await Store.removeItem(id); n++;
+        const u = me.urls.get(id); if (u) { URL.revokeObjectURL(u); me.urls.delete(id); }
+        me.items = me.items.filter(x => x.id !== id);
+      }
+    } catch { /* 부른 쪽에서 센 수로 알린다 */ }
+    return n;
   }
+  const delFailed = (n, all) => dlg({ title: '다 지우지 못했습니다', text: `${all}개 중 ${n}개만 지웠습니다. 남은 것은 그대로 있으니 다시 지워 주세요.`, cancel: null });
   /* 앨범 고르기 창: 앨범마다 표지와 개수를 보여 주고, 한 번 누르면 끝. 맨 위에 "새 앨범". 돌려주는 값: 앨범 이름, ''(앨범에서 빼기), null(취소) */
   function askFolder(now) {
     return new Promise(res => {
@@ -668,22 +676,28 @@
     });
   }
   $('selMove').onclick = async () => {
-    if (!view.sel || !view.sel.size) return;
+    if (!view.sel || !view.sel.size || job) return;
     const me = S, ids = [...view.sel];
     const f = await askFolder(view.page === 'folder' ? view.folder : '');
     if (f === null || S !== me) return;
     if (f) await addAlbumName(f, me);
-    for (const it of me.items) if (ids.includes(it.id)) { it.folder = f; await saveMeta(it, me); }
+    const want = new Set(ids), its = me.items.filter(it => want.has(it.id)); let n = 0;
+    await withJob(async () => {   // 많으면 진행 창을 띄워, 하는 도중에 다른 것을 누르지 않게 한다
+      try { for (const it of its) { if (its.length > 10) setProg(`앨범에 넣는 중 ${n + 1} / ${its.length}`, n / its.length); await saveMeta({ ...it, folder: f }, me); it.folder = f; n++; } } catch { /* 아래에서 알린다 */ }
+    });
     if (S !== me) return;
     view.sel = null; render();
+    if (n < its.length) return dlg({ title: '다 넣지 못했습니다', text: `${its.length}개 중 ${n}개만 앨범을 바꿨습니다. 다시 해 주세요.`, cancel: null });
     toast(f ? `${ids.length}개를 "${f}" 앨범에 넣었습니다` : `${ids.length}개를 앨범에서 뺐습니다`);
   };
   $('selDel').onclick = async () => {
     if (!view.sel || !view.sel.size) return;
     const me = S, ids = [...view.sel];
     if (!await dlg({ title: `${ids.length}개를 지울까요?`, text: '지우면 되살릴 수 없습니다.', ok: '지우기' }) || S !== me) return;
-    await removeItems(ids);
+    const n = await removeItems(ids);
+    if (S !== me) return;
     view.sel = null; render();
+    if (n < ids.length) delFailed(n, ids.length);
   };
   /* 고른 사진·영상을 한꺼번에 풀어서 아이폰 공유 창으로 넘긴다. 공유 창에서 "이미지 저장"을 누르면 사진첩에 들어간다.
      푸는 데 시간이 걸리면 공유 창이 막히므로(누른 직후에만 열 수 있음), 다 푼 다음 단추를 한 번 더 누르게 한다. */
@@ -725,7 +739,7 @@
       picker = true;
       try { await navigator.share({ files }); finish(); }
       catch (e) { if (e.name !== 'AbortError') await dlg({ title: '공유 창을 열지 못했습니다', text: '한 번에 너무 많이 골랐을 수 있습니다. 개수를 줄여서 다시 해 주세요.', cancel: null }); }
-      finally { picker = false; lastTouch = Date.now(); }
+      finally { shareDone(); }
     } else {
       for (const f of files) await save(f, f.name);   // 컴퓨터에서는 파일로 내려받는다
       finish();
@@ -749,6 +763,8 @@
     ['파일 앱에서 가져오기', () => openPicker('inFile')],
     ['메모 쓰기', () => editNote(null)]
   ]);
+  /* 공유 창·카메라 여는 동안에는 잠그지 않는데, 그 사이에 앱을 나갔으면 끝나는 즉시 잠근다. */
+  function shareDone() { picker = false; lastTouch = Date.now(); if (document.hidden) lock(); }
   function openPicker(id) { picker = true; $(id).click(); }
   for (const id of ['inPhoto', 'inVideo', 'inPick', 'inFile', 'inRestore']) {
     $(id).addEventListener('cancel', () => { picker = false; });
@@ -763,7 +779,7 @@
   function setProg(text, p) {
     if (text !== null) $('progText').textContent = text;
     $('progBar').value = p;
-    $('prog').hidden = false;
+    $('prog').hidden = hasVault && !S;   // 잠긴 뒤에는 계산기 위에 띄우지 않는다
   }
   $('progStop').onclick = () => { if (job) job.stop = true; };
   async function withJob(fn) {
@@ -982,7 +998,7 @@
   const cam = {
     stream: null, mode: 'photo', facing: 'environment', deviceId: null, label: '', devices: [], zoom: null, z: 1,
     rec: null, grabbing: false, queue: Promise.resolve(), saved: 0, pending: 0, failed: 0,
-    canTorch: false, torch: false, expo: null, count: null, lastId: null, lensKey: ''
+    canTorch: false, torch: false, count: null, lastId: null, lensKey: '', tok: 0, opening: 0
   };
   const camCfg = () => (S && S.cfg) || {};
   const lookOn = () => camCfg().camLook !== 'raw';
@@ -1202,7 +1218,7 @@
     }
     if (cam.lastId === id) img.src = u;
   }
-  const keepThumb = (me, id, bytes) => { if (bytes && !me.urls.has(id)) me.urls.set(id, URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))); };
+  const keepThumb = (me, id, bytes) => { if (S === me && bytes && !me.urls.has(id)) me.urls.set(id, URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))); };
   /* 크게 보기를 카메라 위에 띄우는 동안에는 카메라를 잠시 쉬게 한다. */
   function camPause(on) {
     if (!cam.stream) return;
@@ -1235,6 +1251,7 @@
     if (r.rec.state === 'inactive') cam.rec = null; else r.rec.stop();
   }
   function stopCam() {
+    cam.tok++;   // 여는 중이던 것이 있으면 무효로 한다
     cancelCount(); stopView();
     if (cam.stream) { for (const t of cam.stream.getTracks()) t.stop(); cam.stream = null; }
     cam.torch = false;
@@ -1245,6 +1262,7 @@
     stopRec(); stopCam();
     $('cam').hidden = true; $('camSet').hidden = true; $('camFrame').hidden = true;
     cam.saved = cam.failed = 0; cam.lastId = null; cam.lensKey = '';
+    $('camLast').querySelector('img').removeAttribute('src');
     if (S && had) render();
   }
   /* 사진 모드(크게): 카메라가 줄 수 있는 가장 큰 화면을 찾는다. 이미 충분히 크면 건드리지 않는다. */
@@ -1279,43 +1297,46 @@
   }
   async function startCam(deviceId) {
     const me = S;
-    picker = true;
+    if (!me) return false;
+    picker = true; cam.opening++;
+    stopRec(); stopCam();
+    // 여는 데 시간이 걸리는 사이에 닫거나 잠그거나 다른 렌즈를 고르면, 늦게 열린 카메라는 바로 끈다(예전에는 켜진 채 남았다)
+    const my = cam.tok, old = () => S !== me || cam.tok !== my, off = s => { for (const t of s.getTracks()) t.stop(); };
     try {
-      stopRec(); stopCam();
       let st;
       try { st = await getStream(deviceId); }
-      catch (e) { if (!deviceId) throw e; st = await getStream(null); deviceId = null; }
-      if (!me || S !== me) { for (const t of st.getTracks()) t.stop(); return false; }
-      cam.stream = st; cam.z = 1; cam.zoom = null; cam.canTorch = false; cam.expo = null; cam.expoV = 0;
+      catch (e) { if (!deviceId || old()) throw e; st = await getStream(null); deviceId = null; }
+      if (old()) { off(st); return false; }
+      cam.stream = st; cam.z = 1; cam.zoom = null; cam.canTorch = false;
       const track = st.getVideoTracks()[0];
-      if (cam.mode === 'photo' && me.cfg.camSize !== 'light') await tune(track);
+      if (cam.mode === 'photo' && me.cfg.camSize !== 'light') { await tune(track); if (old()) { off(st); return false; } }
       try {
         const c = track.getCapabilities ? track.getCapabilities() : {};
         if (c.zoom && c.zoom.max > 1) cam.zoom = c.zoom;
         cam.canTorch = !!c.torch;
-        if (c.exposureCompensation && c.exposureCompensation.max > c.exposureCompensation.min) cam.expo = c.exposureCompensation;
       } catch { /* 없어도 된다 */ }
       cam.label = track.label || '';
       cam.deviceId = (track.getSettings && track.getSettings().deviceId) || deviceId || null;
       const kind = lensKind(cam.label);
       if (kind === 'front') cam.facing = 'user'; else if (kind !== 'other') cam.facing = 'environment';
       try { cam.devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId); } catch { cam.devices = []; }
-      if (S !== me || cam.stream !== st) return false;
+      if (old()) { off(st); return false; }
       cam.lensKey = '';
       const v = $('camVideo');
       v.srcObject = st; v.onloadedmetadata = camInfo; v.onresize = camInfo;
       await v.play().catch(() => {});
-      if (S !== me || cam.stream !== st) return false;
+      if (old()) { off(st); return false; }
       $('cam').hidden = false; camInfo(); startView();
       return true;
     } catch (e) {
+      if (old()) return false;
       stopCam(); $('cam').hidden = true; $('camSet').hidden = true;
       await dlg({
         title: '카메라를 열 수 없습니다', cancel: null,
         text: e && e.name === 'NotAllowedError' ? '카메라 사용을 허용해야 합니다. 거절했다면 아이폰 설정에서 카메라 권한을 다시 켜 주세요.' : '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.'
       });
       return false;
-    } finally { picker = false; lastTouch = Date.now(); }
+    } finally { if (!--cam.opening) shareDone(); }
   }
   async function openCam() {
     if (!S) return;
@@ -1527,27 +1548,52 @@
     box.addEventListener('touchend', e => { if (e.touches.length < 2) d0 = 0; }, { passive: true });
   }
 
-  async function editNote(it) {
-    const me = S;
+  /* v: 쓰다 만 글(잠겨서 끊겼거나 저장에 실패한 것). 저장이 정말 끝난 다음에만 화면의 것을 바꾼다. */
+  async function editNote(it, v) {
+    const me = S, was = { title: it ? it.title || '' : '', text: it ? it.text || '' : '' }, now = v || was;
     const r = await dlg({
-      title: it ? '메모 고치기' : '새 메모', ok: '저장',
-      fields: [{ key: 'title', label: '제목', value: it ? it.title : '' }, { key: 'text', label: '내용', value: it ? it.text : '', area: true }]
+      title: it ? '메모 고치기' : '새 메모', ok: '저장', draft: { note: it ? it.id : '', saved: was },
+      fields: [{ key: 'title', label: '제목', value: now.title }, { key: 'text', label: '내용', value: now.text, area: true }]
     });
-    if (!r || S !== me) return;
-    if (it) { it.title = r.title; it.text = r.text; it.edited = Date.now(); await saveMeta(it); }
-    else {
-      it = { id: Store.newId(), kind: 'note', title: r.title, text: r.text, added: Date.now(), folder: view.folder || '', size: 0, chunks: 0 };
-      await saveMeta(it); me.items.unshift(it);
-    }
+    if (S !== me) return;          // 잠겼다: 쓰던 글은 lock() 이 저장해 두었다
+    if (!r) return dropDraft();
+    const next = it ? { ...it, title: r.title, text: r.text, edited: Date.now() }
+      : { id: Store.newId(), kind: 'note', title: r.title, text: r.text, added: Date.now(), folder: view.folder || '', size: 0, chunks: 0 };
+    try { if (it) await saveMeta(next, me); else { const { id, ...m } = next; await Store.putMeta(me.key, id, m); } }
+    catch (e) { if (await saveFailed(me, e, { note: it ? it.id : '', v: r })) editNote(it, r); return; }
+    await dropDraft();
+    if (it) Object.assign(it, next); else me.items.unshift(next);
+    if (S !== me) return;
     render();
     if (V) showItem();
+  }
+  /* 글 저장 실패: 글을 잃지 않게 따로 적어 두고, 다시 쓰는 창을 연다 */
+  async function saveFailed(me, e, d) {
+    await Store.putDraft(me.key, d).catch(() => {});
+    if (S !== me) return false;
+    await dlg({ title: '저장하지 못했습니다', cancel: null, ok: '글로 돌아가기',
+      text: (e && e.name === 'QuotaExceededError' ? '아이폰 저장 공간이 부족합니다. 공간을 비운 뒤 다시 저장해 주세요.' : '저장소에 쓰지 못했습니다. 다시 저장해 보세요.') + '\n\n쓴 글은 그대로 있습니다. 걱정되면 복사해 두세요.' });
+    return S === me;
+  }
+  /* 열었을 때, 쓰다가 잠긴 글이 있으면 이어 쓸지 묻는다 */
+  async function offerDraft(me) {
+    const d = await Store.getDraft(me.key).catch(() => null);
+    if (!d || !d.v || S !== me) return;
+    const id = d.note !== undefined ? d.note : d.memo, it = id ? me.items.find(x => x.id === id) : null;
+    const body = [d.v.title, d.v.text, d.v.memo].filter(Boolean).join('\n').trim();
+    if (!body) return dropDraft();
+    const go = await dlg({ title: '쓰다 만 글이 있습니다', text: '저장하기 전에 잠겨서 따로 보관해 둔 글입니다.\n\n' + (body.length > 160 ? body.slice(0, 160) + '…' : body), ok: '이어 쓰기', cancel: '버리기' });
+    if (S !== me) return;
+    if (!go) return dropDraft();
+    if (d.memo !== undefined && it) return editMemo(it, d.v);
+    return editNote(d.memo === undefined ? it : null, d.memo === undefined ? d.v : { title: '', text: d.v.memo });   // 사진이 지워졌으면 새 메모로
   }
 
   /* ================= 크게 보기 =================
      아이폰 사진 앱처럼: 옆으로 밀면 다음 사진이 따라 들어오고, 쓸어내리면 작아지면서 목록의 제자리로 돌아간다.
      메모리를 아끼려고 원본은 지금 보는 한 장만 펼친다. 옆 사진과 아래 띠는 작은 그림(ph)만 쓴다.
      V = { list, i, url, tok, fromCam, pg:[이전,지금,다음 쪽], z,x,y(확대·옮김), done(넘기는 중이면 마무리 함수) } */
-  let V = null;
+  let V = null, resetTouch = () => {};
   const GAP = 18, calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const EASE = 'cubic-bezier(.22,.8,.28,1)';
   const isPic = it => it.kind === 'image' || it.kind === 'video';
@@ -1555,6 +1601,7 @@
   function openViewer(id, list = filtered(), fromCam = false) {
     const i = list.findIndex(x => x.id === id);
     if (i < 0) return;
+    resetTouch();
     V = { list, i, url: null, tok: 0, fromCam, pg: [], z: 1, x: 0, y: 0, done: null };
     const vw = $('viewer'), it = list[i], t = !fromCam && !calm && isPic(it) && tileOf(id), im = t && t.querySelector('img');
     vw.classList.toggle('top', fromCam);   // 카메라 위에 띄운다
@@ -1598,6 +1645,7 @@
   }
   function closeViewer() {
     const fromCam = V && V.fromCam;
+    resetTouch();
     if (pip && pip.on && $('stage').contains(pip.el)) V = null;   // 숏폼 창이 떠 있으면 영상은 그대로 두고 화면만 닫는다
     else freeView();
     V = null; $('viewer').hidden = true; $('viewer').classList.remove('top', 'opening', 'bare'); $('vMemo').textContent = ''; $('vStrip').replaceChildren();
@@ -1640,6 +1688,8 @@
     return pg;
   }
   const pageW = () => $('stage').clientWidth + GAP;
+  /* 넘어가는 움직임이 끝나기 전에 단추를 누르면, 먼저 넘기기를 마무리해서 "화면에 보이는 사진"에 적용되게 한다. */
+  const settle = () => { if (V && V.done) V.done(); };
   function place(dx, anim) {
     if (!V) return;
     V.pg.forEach((p, k) => { if (p) { p.style.transition = anim ? `transform .3s ${EASE}` : 'none'; p.style.transform = `translate3d(${(k - 1) * pageW() + dx}px,0,0)`; } });
@@ -1768,6 +1818,7 @@
   {
     const st = $('stage'), ps = new Map();
     let g = null, tapT = 0, lastTap = null;
+    resetTouch = () => { if (g && g.tile) g.tile.style.visibility = ''; ps.clear(); g = lastTap = null; clearTimeout(tapT); };
     const chrome = o => { $('vHead').style.opacity = $('vFoot').style.opacity = o === 1 ? '' : o; };
     const mid = () => { const a = [...ps.values()], r = st.getBoundingClientRect(); return { x: (a[0].x + a[1].x) / 2 - r.left - r.width / 2, y: (a[0].y + a[1].y) / 2 - r.top - r.height / 2, d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1 }; };
     const drag = (dx, dy, anim) => {   // 쓸어내리는 동안: 사진은 손가락을 따라 작아지고 배경은 옅어진다
@@ -1877,7 +1928,7 @@
     if (go) editMemo(it);
   }
   $('vClose').onclick = shutViewer;
-  $('vInfo').onclick = () => { if (V) showInfo(V.list[V.i]); };
+  $('vInfo').onclick = () => { settle(); if (V) showInfo(V.list[V.i]); };
 
   /* ================= 숏폼(작은 창) =================
      영상은 통째로 풀어서(서비스워커·열쇠 없이도 나오게), 사진·GIF는 캔버스에 그려 "그 사진만 나오는 영상"으로 만들어
@@ -1994,6 +2045,7 @@
     }
   }
   $('vPip').onclick = async () => {
+    settle();
     if (!V || !S || job) return;
     const me = S, v0 = V, it = V.list[V.i];
     if (it.kind !== 'video' && it.kind !== 'image') return;
@@ -2036,6 +2088,7 @@
     });
   };
   $('vMore').onclick = () => {
+    settle();
     if (!V || !S) return;
     const it = V.list[V.i], acts = [];
     if (it.kind === 'note') acts.push(['고치기', () => editNote(it)]);
@@ -2044,34 +2097,43 @@
     sheet('', acts);
   };
   $('vAlbum').onclick = async () => {
+    settle();
     if (!V || !S) return;
     const me = S, it = V.list[V.i], f = await askFolder(it.folder);
     if (f === null || S !== me) return;
-    it.folder = f; await saveMeta(it, me); if (f) await addAlbumName(f, me);
+    try { if (f) await addAlbumName(f, me); await saveMeta({ ...it, folder: f }, me); it.folder = f; }
+    catch { if (S === me) dlg({ title: '저장하지 못했습니다', text: '앨범을 바꾸지 못했습니다. 다시 해 주세요.', cancel: null }); return; }
     if (S !== me) return;
     render(); if (V) vHeadText(V, it);
     toast(f ? `"${f}" 앨범에 넣었습니다` : '앨범에서 뺐습니다');
   };
-  $('vDel').onclick = () => { if (V && S) deleteCurrent(V.list[V.i]); };
+  $('vDel').onclick = () => { settle(); if (V && S) deleteCurrent(V.list[V.i]); };
   $('vSave').onclick = () => {
+    settle();
     if (!V || !S) return;
     const it = V.list[V.i];
     if (it.kind === 'image' || it.kind === 'video') sendToPhotos([it], 0, false);
     else if (it.kind === 'file') exportItem(it);
     else toast('메모는 사진첩에 넣을 수 없습니다');
   };
-  async function editMemo(it) {
+  async function editMemo(it, v) {
     const me = S;
-    const r = await dlg({ title: '설명', ok: '저장', fields: [{ key: 'memo', label: '이 사진에 대한 설명', value: it.memo || '', area: true }] });
-    if (!r || S !== me) return;
-    it.memo = r.memo; await saveMeta(it);
+    const r = await dlg({ title: '설명', ok: '저장', draft: { memo: it.id, saved: { memo: it.memo || '' } }, fields: [{ key: 'memo', label: '이 사진에 대한 설명', value: (v ? v.memo : it.memo) || '', area: true }] });
+    if (S !== me) return;
+    if (!r) return dropDraft();
+    try { await saveMeta({ ...it, memo: r.memo }, me); }
+    catch (e) { if (await saveFailed(me, e, { memo: it.id, v: r })) editMemo(it, r); return; }
+    await dropDraft();
+    it.memo = r.memo;
     if (V && V.list[V.i] === it) $('vMemo').textContent = it.memo;
   }
   async function deleteCurrent(it) {
     const me = S;
-    if (!await dlg({ title: '지울까요?', text: '지우면 되살릴 수 없습니다.', ok: '지우기' }) || S !== me) return;
-    await removeItems([it.id]);
+    if (!await dlg({ title: '이것을 지울까요?', text: (it.kind === 'note' ? `메모 "${it.title || '제목 없음'}"\n` : '') + '지우면 되살릴 수 없습니다.', ok: '지우기', img: me.urls.get(it.id) }) || S !== me) return;
+    const n = await removeItems([it.id]);
+    if (S !== me) return;
     render();
+    if (!n) return delFailed(0, 1);
     if (!V) return;
     V.list = V.list.filter(x => x.id !== it.id);
     if (!V.list.length) return closeViewer();
@@ -2083,8 +2145,10 @@
     if (touch && navigator.canShare && navigator.canShare({ files: [f] })) {
       picker = true;
       try { await navigator.share({ files: [f] }); return true; }
-      catch (e) { if (e.name === 'AbortError') return false; }
-      finally { picker = false; lastTouch = Date.now(); }
+      catch (e) {   // 예전에는 실패해도 저장된 것으로 여겨서, 백업이 없는데 "마쳤습니다"라고 나왔다
+        if (e.name !== 'AbortError' && S) await dlg({ title: '저장하지 못했습니다', text: '아이폰이 공유 창을 열지 못해서 파일이 저장되지 않았습니다. 다시 눌러 주세요.', cancel: null });
+        return false;
+      } finally { shareDone(); }
     }
     const u = URL.createObjectURL(blob), a = h('a', { href: u, download: name });
     document.body.append(a); a.click(); a.remove();
@@ -2165,10 +2229,11 @@
     if (me.cfgId) all.push({ id: me.cfgId, chunks: 0 });
     if (!all.length) return dlg({ title: '백업할 것이 없습니다', cancel: null });
     const parts = Store.planBackup(all, 150 * Store.CHUNK);
-    const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const day = (d => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`)(new Date());
     const go = await dlg({
       title: '백업 파일 만들기', ok: '시작',
-      text: `파일 ${parts.length}개로 나뉩니다. 암호화된 그대로 들어 있어서 암호 없이는 열 수 없습니다.\n\n되살릴 때는 ${parts.length}개를 한꺼번에 골라야 합니다.`
+      text: `파일 ${parts.length}개로 나뉩니다. 암호화된 그대로 들어 있어서 암호 없이는 열 수 없습니다.\n\n되살릴 때는 ${parts.length}개를 한꺼번에 골라야 합니다.` +
+        (me.real && me.cfg.decoy ? '\n\n가짜 보관함의 사진은 여기에 들어가지 않습니다.' : '')
     });
     if (!go || S !== me) return;
     const lost = new Set();
@@ -2223,20 +2288,33 @@
     $('sheet').onclick = e => { if (e.target === $('sheet')) closeSheet(); };
   }
   let dlgRes = null;
-  function closeDlg(v) { $('dlg').hidden = true; $('dlg').replaceChildren(); const r = dlgRes; dlgRes = null; if (r) r(v); }
+  /* 글을 쓰는 창이 열려 있으면 { info, inputs, from }. 잠기거나 앱이 꺼져도 글이 남게 쓰는 동안 저장해 둔다. */
+  let dlgDraft = null, draftT = 0;
+  function keepDraft(me) {
+    clearTimeout(draftT);
+    if (!me || !dlgDraft) return;
+    const v = {}; let changed = false;
+    for (const k in dlgDraft.inputs) { v[k] = dlgDraft.inputs[k].value; if (v[k] !== dlgDraft.from[k]) changed = true; }
+    if (changed) Store.putDraft(me.key, { ...dlgDraft.info, v }).catch(() => {});
+  }
+  const dropDraft = () => { clearTimeout(draftT); return Store.clearDraft().catch(() => {}); };
+  function closeDlg(v) { clearTimeout(draftT); dlgDraft = null; $('dlg').hidden = true; $('dlg').replaceChildren(); const r = dlgRes; dlgRes = null; if (r) r(v); }
   // onOk: 확인을 누른 그 처리 안에서 바로 실행할 일(작은 창 열기처럼 "누른 순간"에만 되는 것)
-  function dlg({ title = '', text = '', fields = [], ok = '확인', cancel = '취소', pick = [], onOk = null }) {
+  function dlg({ title = '', text = '', fields = [], ok = '확인', cancel = '취소', pick = [], onOk = null, img = null, draft = null }) {
     closeDlg(null);
     return new Promise(res => {
       dlgRes = res;
       const inputs = {}, p = h('div', { class: 'panel' });
       if (title) p.append(h('h2', { text: title }));
+      if (img) p.append(h('img', { class: 'pv', src: img, alt: '' }));
       if (text) p.append(h('p', { text }));
       for (const f of fields) {
         const el = f.area ? h('textarea', { rows: '8' }) : h('input', { type: 'text', autocomplete: 'off' });
         el.value = f.value || ''; el.placeholder = f.label || '';
         inputs[f.key] = el; p.append(el);
+        if (draft) el.addEventListener('input', () => { clearTimeout(draftT); draftT = setTimeout(() => keepDraft(S), 700); });
       }
+      if (draft) dlgDraft = { info: draft, inputs, from: draft.saved || Object.fromEntries(fields.map(f => [f.key, f.value || ''])) };
       if (pick.length) p.append(h('div', { class: 'chips' }, ...pick.map(v => h('button', { type: 'button', text: v, onclick: () => { inputs[fields[0].key].value = v; } }))));
       const row = h('div', { class: 'row' });
       if (cancel) row.append(h('button', { type: 'button', class: 'ghost', text: cancel, onclick: () => closeDlg(null) }));
@@ -2277,7 +2355,7 @@
         if (!hadOld) return;
         reloadWhenLocked = true; maybeReload();
       });
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
     }
     try { hasVault = !!(await Store.header()); }
     catch { $('setupWarn').textContent = '저장소를 열 수 없습니다. 사파리의 "개인정보 보호 브라우징"에서는 쓸 수 없습니다.'; $('setupWarn').hidden = false; }
