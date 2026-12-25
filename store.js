@@ -6,7 +6,7 @@
 const Store = (() => {
   const CHUNK = 1024 * 1024;
   const ITER = 1000000;
-  const MIN_PASS = 8;
+  const MIN_PASS = 4;
   const DB = 'calc-data';
   const te = new TextEncoder(), td = new TextDecoder();
   const rnd = n => crypto.getRandomValues(new Uint8Array(n));

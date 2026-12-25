@@ -30,7 +30,7 @@
   <h1>처음 설정</h1>
   <p>이 앱은 평소에 계산기로 보입니다. 계산기 단추로 암호를 누르고 <b>=</b> 를 누르면 보관함이 열립니다.</p>
   <ul>
-    <li>암호는 계산기 단추 8개 이상입니다. 숫자만 쓰지 말고 + − × ÷ 를 섞으면 훨씬 강해집니다.</li>
+    <li>암호는 계산기 단추 4개 이상입니다. 길게 하고 + − × ÷ 를 섞을수록 강해집니다.</li>
     <li>암호를 잊으면 아무도 되살릴 수 없습니다. 저도 못 엽니다.</li>
     <li>사진은 이 아이폰 안에만, 암호화되어 저장됩니다. 인터넷으로 나가지 않습니다.</li>
   </ul>
@@ -43,18 +43,22 @@
   <header id="bar">
     <button id="bLock" type="button">잠금</button>
     <select id="fFolder" aria-label="폴더 고르기"></select>
+    <button id="bFind" type="button">찾기</button>
     <button id="bSelect" type="button">선택</button>
     <button id="bMenu" type="button">설정</button>
   </header>
   <nav id="tabs">
     <button type="button" data-k="all">전체</button>
     <button type="button" data-k="image">사진</button>
+    <button type="button" data-k="gif">GIF</button>
     <button type="button" data-k="video">영상</button>
     <button type="button" data-k="note">메모</button>
     <button type="button" data-k="file">파일</button>
+    <button type="button" id="qChip" class="q" hidden></button>
   </nav>
   <div id="grid"></div>
-  <p id="empty" hidden>아직 아무것도 없습니다.<br>아래 + 단추로 넣어 보세요.</p>
+  <div id="jump" hidden><div id="jumpKnob"></div><span id="jumpTip" hidden></span></div>
+  <p id="empty" hidden></p>
   <footer id="selBar" hidden>
     <span id="selCount"></span>
     <button id="selMove" type="button">폴더로</button>
@@ -80,20 +84,24 @@
 
 <div id="cam" class="overlay" hidden>
   <video id="camVideo" playsinline muted autoplay></video>
+  <div id="camFrame" hidden><i></i><i></i><i></i><i></i></div>
+  <div id="camCount" hidden></div>
   <header>
     <button id="camClose" type="button">닫기</button>
     <span id="camInfo"></span>
+    <button id="camTorch" type="button" hidden>손전등</button>
+    <button id="camSetBtn" type="button">설정</button>
   </header>
-  <div id="camTools">
-    <button id="camLens" type="button" hidden>렌즈 바꾸기</button>
-    <button id="camZoom" type="button" hidden>1x</button>
-    <button id="camQ" type="button" hidden>1080p</button>
-    <button id="camMic" type="button" hidden>소리 녹음 켬</button>
-  </div>
-  <footer>
+  <div id="camBottom">
+    <div id="camLenses"></div>
     <div id="camMode"><button type="button" data-m="photo">사진</button><button type="button" data-m="video">영상</button></div>
-    <button id="camShot" type="button" aria-label="찍기"></button>
-  </footer>
+    <footer>
+      <button id="camLast" type="button" aria-label="방금 찍은 것 보기"><img alt=""></button>
+      <button id="camShot" type="button" aria-label="찍기"></button>
+      <button id="camFlip" type="button" aria-label="앞뒤 카메라 바꾸기" hidden>⟲</button>
+    </footer>
+  </div>
+  <div id="camSet" class="panel" hidden></div>
 </div>
 
 <div id="sheet" class="overlay dim" hidden></div>
