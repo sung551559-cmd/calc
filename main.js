@@ -150,13 +150,18 @@
     resetCalc(); show('album'); render();
     if (fixed) toast(`${fixed}개를 사진·영상으로 바로잡았습니다`);
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-    if (lastImport) {   // 지난번 가져오기가 잠겨서 멈췄으면 알려 준다
-      const li = lastImport; lastImport = null;
-      if (li.done < li.total) await dlg({
-        title: '가져오기가 중간에 멈췄습니다', cancel: null,
-        text: `${li.total}개 중 ${li.done}개까지 하다가 보관함이 잠겨서 멈췄습니다(화면이 꺼졌거나 다른 앱으로 나감).\n\n"사진첩에서 가져오기"로 같은 것을 다시 고르면, 이미 들어간 것은 건너뛰고 나머지만 넣습니다. 넣는 동안에는 화면을 켜 둔 채 기다려 주세요.`
-      });
+    // 지난번 가져오기가 끊겼으면 알려 준다: 잠겨서 멈춘 경우(lastImport) 또는 앱이 강제로 다시 시작된 경우(sessionStorage)
+    let li = lastImport, why = '보관함이 잠겨서 멈췄습니다(화면이 꺼졌거나 다른 앱으로 나감)';
+    if (!li) {
+      try { const m = JSON.parse(sessionStorage.getItem('c1') || 'null'); if (m) li = { total: m.t, done: m.d }; } catch { /* 없음 */ }
+      why = '앱이 저절로 다시 시작되어 끊겼습니다(한꺼번에 많이 넣을 때 아이폰이 메모리가 모자라 앱을 다시 켜는 경우)';
     }
+    lastImport = null;
+    try { sessionStorage.removeItem('c1'); } catch { /* 없어도 된다 */ }
+    if (li && li.done < li.total) await dlg({
+      title: '가져오기가 중간에 끊겼습니다', cancel: null,
+      text: `${li.total}개 중 ${li.done}개째쯤에서 ${why}.\n\n"사진첩에서 가져오기"로 같은 것을 다시 고르면, 이미 들어간 것은 건너뛰고 나머지만 넣습니다. 그래도 끊기면 30개쯤씩 나눠서 골라 주세요. 넣는 동안에는 화면을 켜 둔 채 기다려 주세요.`
+    });
   }
   async function reload(me) {
     const all = await Store.list(me.key);
@@ -705,12 +710,14 @@
     c.width = c.height = 0;
     return b ? new Uint8Array(await b.arrayBuffer()) : null;
   }
+  /* 큰 사진을 통째로 풀면 장당 수십 MB가 메모리에 남는다. 많이 넣으면 아이폰이 앱을 강제로 다시 시작해서
+     가져오기가 중간에 끊겼다. 다 쓴 그림은 바로 놓아 준다. */
   async function thumbImage(f) {
-    const u = URL.createObjectURL(f);
+    const u = URL.createObjectURL(f), img = new Image();
     try {
-      const img = new Image(); img.src = u; await img.decode();
+      img.src = u; await img.decode();
       return { bytes: await shrink(img, img.naturalWidth, img.naturalHeight), extra: { w: img.naturalWidth, h: img.naturalHeight } };
-    } finally { URL.revokeObjectURL(u); }
+    } finally { img.removeAttribute('src'); URL.revokeObjectURL(u); }
   }
   const thumbVideo = f => thumbVideoUrl(URL.createObjectURL(f), true, 7000);
   function thumbVideoUrl(u, revoke, wait) {
@@ -747,6 +754,9 @@
     const have = new Set(me.items.map(i => fileKey(i.name, i.size)));
     let ok = 0, skip = 0, full = false, stopped = false;
     const failed = [], run = lastImport = { total: files.length, done: 0, ok: 0 };
+    // 앱이 강제로 다시 시작돼도 "몇 개에서 끊겼는지" 알려 줄 수 있게 숫자만 잠깐 적어 둔다(앱을 끄면 지워진다)
+    const mark = () => { try { sessionStorage.setItem('c1', JSON.stringify({ t: run.total, d: run.done })); } catch { /* 없어도 된다 */ } };
+    mark();
     await withJob(async j => {
       for (let n = 0; n < files.length && !j.stop && !full; n++) {
         const f = files[n];
@@ -755,7 +765,8 @@
         setProg(`${files.length}개 중 ${n + 1}번째를 암호화해서 넣는 중`, 0);
         let th = null, extra = {};
         try {
-          const r = kind === 'image' ? await thumbImage(f) : kind === 'video' ? await thumbVideo(f) : null;
+          // 아주 큰 영상은 지금 작은 그림을 만들지 않는다(메모리). 볼 때 따로 만든다.
+          const r = kind === 'image' ? await thumbImage(f) : kind === 'video' && f.size <= 300 * 1048576 ? await thumbVideo(f) : null;
           if (r) { th = r.bytes; extra = r.extra; }
         } catch { /* 작은 그림을 못 만들어도 넣기는 계속한다 */ }
         const type = f.type || (kind === 'video' ? 'video/quicktime' : kind === 'image' ? 'image/jpeg' : 'application/octet-stream');
@@ -770,12 +781,14 @@
           if (e.name === 'QuotaExceededError') full = true;
           failed.push(f.name || `${n + 1}번째`);
         }
-        run.done = n + 1;
+        run.done = n + 1; mark();
+        await new Promise(r => setTimeout(r, 30));   // 다 쓴 메모리를 정리할 틈을 준다
       }
       if (j.stop) stopped = true;
     });
     if (S !== me) return;   // 도중에 잠김: 다음에 열 때 enter()가 알려 준다
     lastImport = null;
+    try { sessionStorage.removeItem('c1'); } catch { /* 없어도 된다 */ }
     render();
     const lines = [`아이폰이 넘겨준 것: ${files.length}개`, `새로 넣음: ${ok}개`];
     if (skip) lines.push(`이미 있어서 건너뜀: ${skip}개`);
