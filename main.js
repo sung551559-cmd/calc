@@ -149,7 +149,7 @@
     if (job) job.stop = true;
     if (S) for (const u of S.urls.values()) URL.revokeObjectURL(u);
     S = null; view.sel = null;
-    closeViewer(); closeSheet(); closeDlg(null);
+    closeViewer(); closeSheet(); closeDlg(null); closeCam();
     $('prog').hidden = true;
     $('grid').replaceChildren();
     if (C.ask) { C.ask.back = hasVault ? 'calc' : 'setup'; endAsk(null); }
@@ -281,8 +281,9 @@
 
   /* ================= 넣기 ================= */
   $('bAdd').onclick = () => sheet('무엇을 넣을까요?', [
-    ['사진 찍기 (기본 사진첩에 남지 않음)', () => openPicker('inPhoto')],
-    ['영상 찍기 (기본 사진첩에 남지 않음)', () => openPicker('inVideo')],
+    ['소리 없이 사진 찍기', openCam],
+    ['사진 찍기 (화질 좋음, 찰칵 소리 남)', () => openPicker('inPhoto')],
+    ['영상 찍기 (시작·끝 소리 남)', () => openPicker('inVideo')],
     ['사진첩에서 가져오기', () => openPicker('inPick')],
     ['파일 앱에서 가져오기', () => openPicker('inFile')],
     ['메모 쓰기', () => editNote(null)]
@@ -379,6 +380,100 @@
     if (ok && fromLibrary) lines.push('\n기본 사진첩이나 파일 앱에 남아 있는 원본은 직접 지워야 합니다. 사진첩의 "최근 삭제된 항목"에서도 지워야 완전히 없어집니다.');
     await dlg({ title: '넣기 끝', text: lines.join('\n'), cancel: null });
   }
+  /* ================= 무음 카메라 =================
+     시스템 카메라를 쓰지 않고, 영상 미리보기의 한 장면을 그대로 떠서 저장한다. 그래서 찰칵 소리가 없다. */
+  const cam = { stream: null, facing: 'environment', queue: Promise.resolve(), saved: 0, pending: 0, failed: 0, zoom: null, z: 1 };
+  function camInfo() {
+    const v = $('camVideo');
+    const parts = [v.videoWidth ? `${v.videoWidth}×${v.videoHeight}` : '준비 중', `${cam.saved}장 저장`];
+    if (cam.pending) parts.push(`${cam.pending}장 처리 중`);
+    if (cam.failed) parts.push(`${cam.failed}장 실패`);
+    $('camInfo').textContent = parts.join(' · ');
+    $('camShot').disabled = cam.pending >= 3;
+  }
+  function stopCam() {
+    if (cam.stream) { for (const t of cam.stream.getTracks()) t.stop(); cam.stream = null; }
+    $('camVideo').srcObject = null;
+  }
+  function closeCam() {
+    const had = cam.saved;
+    stopCam(); $('cam').hidden = true;
+    cam.saved = cam.failed = 0;
+    if (S && had) render();
+  }
+  async function startCam() {
+    const me = S;
+    picker = true;
+    try {
+      stopCam();
+      const st = await navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: { ideal: cam.facing }, width: { ideal: 3840 }, height: { ideal: 2160 } }
+      });
+      if (S !== me || !me) { for (const t of st.getTracks()) t.stop(); return false; }
+      cam.stream = st; cam.z = 1; cam.zoom = null;
+      const track = st.getVideoTracks()[0];
+      try { const c = track.getCapabilities ? track.getCapabilities() : {}; if (c.zoom && c.zoom.max > 1) cam.zoom = c.zoom; } catch { /* 확대는 없어도 된다 */ }
+      $('camZoom').hidden = !cam.zoom; $('camZoom').textContent = '1x';
+      const v = $('camVideo');
+      v.srcObject = st; v.onloadedmetadata = camInfo; v.onresize = camInfo;
+      await v.play().catch(() => {});
+      $('cam').hidden = false; camInfo();
+      return true;
+    } catch (e) {
+      $('cam').hidden = true;
+      await dlg({
+        title: '카메라를 열 수 없습니다', cancel: null,
+        text: e && e.name === 'NotAllowedError' ? '카메라 사용을 허용해야 합니다. 거절했다면 아이폰 설정에서 카메라 권한을 다시 켜 주세요.' : '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.'
+      });
+      return false;
+    } finally { picker = false; lastTouch = Date.now(); }
+  }
+  async function openCam() {
+    if (!S) return;
+    cam.saved = cam.failed = 0;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      return dlg({ title: '카메라를 열 수 없습니다', text: '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.', cancel: null });
+    }
+    await startCam();
+  }
+  let shotNo = 0;
+  function shoot() {
+    const v = $('camVideo'), me = S;
+    if (!me || !cam.stream || !v.videoWidth || cam.pending >= 3) return;
+    const c = document.createElement('canvas');
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    v.classList.add('blink'); setTimeout(() => v.classList.remove('blink'), 90);
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    const name = `IMG_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${++shotNo}.jpg`;
+    cam.pending++; camInfo();
+    cam.queue = cam.queue.then(async () => {
+      try {
+        const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+        const th = await shrink(c, c.width, c.height);
+        const meta = { kind: 'image', name, type: 'image/jpeg', added: d.getTime(), folder: view.folder || '', w: c.width, h: c.height };
+        c.width = c.height = 0;
+        if (!blob) throw new Error('그림을 만들지 못함');
+        if (S !== me) return;
+        const id = await Store.addFile(me.key, blob, meta, th, () => {}, () => S !== me);
+        me.items.unshift({ id, ...meta, size: blob.size, chunks: Math.ceil(blob.size / Store.CHUNK) });
+        cam.saved++;
+      } catch (e) { if (e.name !== 'AbortError') cam.failed++; }
+      finally { cam.pending--; camInfo(); }
+    });
+  }
+  $('camShot').onclick = shoot;
+  $('camClose').onclick = closeCam;
+  $('camFlip').onclick = () => { cam.facing = cam.facing === 'environment' ? 'user' : 'environment'; startCam(); };
+  $('camZoom').onclick = async () => {
+    if (!cam.zoom || !cam.stream) return;
+    const steps = [1, 2, 3].filter(z => z >= cam.zoom.min && z <= cam.zoom.max);
+    if (!steps.length) return;
+    const next = steps[(steps.indexOf(cam.z) + 1) % steps.length];
+    try { await cam.stream.getVideoTracks()[0].applyConstraints({ advanced: [{ zoom: next }] }); cam.z = next; $('camZoom').textContent = next + 'x'; }
+    catch { /* 이 카메라는 확대가 안 된다 */ }
+  };
+
   async function editNote(it) {
     const me = S;
     const r = await dlg({
@@ -419,6 +514,8 @@
     img.style.width = Math.round(img.naturalWidth * k * V.z) + 'px';
     img.style.height = Math.round(img.naturalHeight * k * V.z) + 'px';
   }
+  const titleOf = (v, it) => [`${v.i + 1} / ${v.list.length}`, it.folder, it.w && it.h ? `${it.w}×${it.h}` : '', it.size ? sizeText(it.size) : '']
+    .filter(Boolean).join(' · ');
   async function showItem() {
     const me = S, v = V;
     if (!me || !v) return;
@@ -426,7 +523,7 @@
     const stale = () => S !== me || V !== v || v.tok !== tok;
     freeView(); v.z = 1;
     const st = $('stage');
-    $('vTitle').textContent = `${v.i + 1} / ${v.list.length}` + (it.folder ? ' · ' + it.folder : '');
+    $('vTitle').textContent = titleOf(v, it);
     $('vMemo').textContent = it.kind === 'note' ? '' : (it.memo || '');
     const info = t => { const p = h('p', { class: 'info', text: t }); st.replaceChildren(p); return p; };
     const whole = async label => {
@@ -505,7 +602,7 @@
     acts.push(['폴더로 옮기기', async () => {
       const me = S, f = await askFolder(it.folder);
       if (f === null || S !== me) return;
-      it.folder = f; await saveMeta(it); render(); if (V) $('vTitle').textContent = `${V.i + 1} / ${V.list.length}` + (f ? ' · ' + f : '');
+      it.folder = f; await saveMeta(it); render(); if (V) $('vTitle').textContent = titleOf(V, it);
     }]);
     if (it.kind !== 'note') acts.push(['꺼내기 (암호 풀린 파일로 내보내기)', () => exportItem(it)]);
     acts.push(['지우기', () => deleteCurrent(it), 'danger']);

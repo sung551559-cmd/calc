@@ -84,6 +84,19 @@ button.ghost { background: #2c2c2e; border-radius: 12px; padding: 14px; }
 .panel .chips button { padding: 6px 12px; background: #3a3a3c; border-radius: 999px; font-size: 15px; }
 progress { width: 100%; height: 10px; accent-color: #ff9f0a; }
 
+/* 무음 카메라 */
+#cam { z-index: 15; }
+#camVideo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; transition: opacity .08s; }
+#camVideo.blink { opacity: .25; }
+#cam header, #cam footer { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; }
+#cam footer { margin-top: auto; justify-content: center; padding-bottom: 28px; }
+#cam header button, #camZoom { padding: 8px 14px; background: rgba(44,44,46,.8); border-radius: 10px; }
+#camInfo { font-size: 14px; padding: 4px 10px; background: rgba(0,0,0,.5); border-radius: 8px; }
+#camShot { width: 74px; height: 74px; border-radius: 50%; background: #fff; border: 5px solid #000; outline: 3px solid #fff; }
+#camShot:active { background: #bbb; }
+#camShot:disabled { opacity: .4; }
+#camZoom { position: absolute; left: 24px; }
+
 /* 크게 보기 */
 #viewer header, #viewer footer { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; flex: none; }
 #viewer header button, #viewer footer button { padding: 8px 14px; background: #2c2c2e; border-radius: 10px; }
