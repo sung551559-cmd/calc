@@ -90,12 +90,17 @@ progress { width: 100%; height: 10px; accent-color: #ff9f0a; }
 #camVideo.blink { opacity: .25; }
 #cam header, #cam footer { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; }
 #cam footer { margin-top: auto; justify-content: center; padding-bottom: 28px; }
-#cam header button, #camZoom { padding: 8px 14px; background: rgba(44,44,46,.8); border-radius: 10px; }
+#cam header button, #camTools button { padding: 8px 14px; background: rgba(44,44,46,.8); border-radius: 10px; }
+#cam button:disabled { opacity: .4; }
 #camInfo { font-size: 14px; padding: 4px 10px; background: rgba(0,0,0,.5); border-radius: 8px; }
+#camTools { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px; font-size: 15px; }
 #camShot { width: 74px; height: 74px; border-radius: 50%; background: #fff; border: 5px solid #000; outline: 3px solid #fff; }
 #camShot:active { background: #bbb; }
-#camShot:disabled { opacity: .4; }
-#camZoom { position: absolute; left: 24px; }
+#camShot.rec { background: #ff3b30; }
+#camShot.rec.on { border-radius: 18px; border-width: 18px; }
+#camMode { position: absolute; left: 14px; display: flex; background: rgba(44,44,46,.8); border-radius: 999px; padding: 3px; font-size: 15px; }
+#camMode button { padding: 6px 12px; border-radius: 999px; color: #c8c8cc; }
+#camMode button.on { background: #fff; color: #000; }
 
 /* 크게 보기 */
 #viewer header, #viewer footer { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; flex: none; }

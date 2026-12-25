@@ -83,10 +83,15 @@
   <header>
     <button id="camClose" type="button">닫기</button>
     <span id="camInfo"></span>
-    <button id="camFlip" type="button">전환</button>
   </header>
-  <footer>
+  <div id="camTools">
+    <button id="camLens" type="button" hidden>렌즈 바꾸기</button>
     <button id="camZoom" type="button" hidden>1x</button>
+    <button id="camQ" type="button" hidden>1080p</button>
+    <button id="camMic" type="button" hidden>소리 녹음 켬</button>
+  </div>
+  <footer>
+    <div id="camMode"><button type="button" data-m="photo">사진</button><button type="button" data-m="video">영상</button></div>
     <button id="camShot" type="button" aria-label="찍기"></button>
   </footer>
 </div>

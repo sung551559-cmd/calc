@@ -167,6 +167,30 @@ const Store = (() => {
       throw e;
     }
   }
+  /* 녹화처럼 조금씩 들어오는 것을 받는 대로 저장한다. 1MB가 찰 때마다 목록 정보도 고쳐 써서,
+     중간에 끊겨도 그때까지 찍힌 부분은 남는다. */
+  function writer(key, thumb) {
+    const id = newId();
+    let buf = new Uint8Array(0), n = 0, size = 0, thumbDone = !thumb;
+    const flushThumb = async () => { if (!thumbDone) { thumbDone = true; await putThumb(key, id, thumb); } };
+    const putPart = async part => { await put('chunks', [id, n], await enc(key, part, id + ':' + n)); n++; size += part.length; };
+    return {
+      id,
+      async write(u, meta) {
+        const nb = new Uint8Array(buf.length + u.length);
+        nb.set(buf); nb.set(u, buf.length); buf = nb;
+        let wrote = false;
+        while (buf.length >= CHUNK) { await putPart(buf.subarray(0, CHUNK)); buf = buf.slice(CHUNK); wrote = true; }
+        if (wrote) { await flushThumb(); await putMeta(key, id, { ...meta, size, chunks: n, partial: true }); }
+      },
+      async finish(meta) {
+        if (buf.length) { await putPart(buf); buf = new Uint8Array(0); }
+        if (size) { await flushThumb(); await putMeta(key, id, { ...meta, size, chunks: n }); }
+        return { id, size, chunks: n };
+      },
+      abort: () => removeItem(id)
+    };
+  }
   async function getChunk(key, id, i) {
     const buf = await get('chunks', [id, i]);
     if (!buf) throw new Error('조각이 없습니다');
@@ -303,6 +327,6 @@ const Store = (() => {
 
   return {
     CHUNK, MIN_PASS, header, create, unlock, changePass, setDecoy, list, putMeta, getMeta, putThumb, getThumb,
-    addFile, getChunk, readBlob, removeItem, sweep, planBackup, makeBackup, restore, newId, get, keys
+    addFile, writer, getChunk, readBlob, removeItem, sweep, planBackup, makeBackup, restore, newId, get, keys
   };
 })();

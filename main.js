@@ -23,6 +23,7 @@
   let picker = false;      // 사진 고르기·카메라·공유 창이 떠 있는 동안에는 자동 잠금을 미룬다
   let lastTouch = Date.now();
   let unlocking = false;
+  let reloadWhenLocked = false;
   const view = { kind: 'all', folder: '', sel: null };
 
   function show(name) { for (const id of ['calc', 'setup', 'album']) $(id).hidden = id !== name; }
@@ -155,6 +156,7 @@
     if (C.ask) { C.ask.back = hasVault ? 'calc' : 'setup'; endAsk(null); }
     resetCalc();
     if (hasVault) show('calc');
+    if (reloadWhenLocked) { reloadWhenLocked = false; location.reload(); }
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { if (!picker) lock(); }
@@ -168,7 +170,7 @@
   setInterval(() => {
     if (!S) return;
     const v = $('stage').querySelector('video');
-    if (job || (v && !v.paused && !v.ended)) { lastTouch = Date.now(); return; }
+    if (job || cam.rec || (v && !v.paused && !v.ended)) { lastTouch = Date.now(); return; }
     if (Date.now() - lastTouch > idleMs()) lock();
   }, 3000);
 
@@ -281,7 +283,7 @@
 
   /* ================= 넣기 ================= */
   $('bAdd').onclick = () => sheet('무엇을 넣을까요?', [
-    ['소리 없이 사진 찍기', openCam],
+    ['소리 없이 사진 · 영상 찍기', openCam],
     ['사진 찍기 (화질 좋음, 찰칵 소리 남)', () => openPicker('inPhoto')],
     ['영상 찍기 (시작·끝 소리 남)', () => openPicker('inVideo')],
     ['사진첩에서 가져오기', () => openPicker('inPick')],
@@ -381,15 +383,46 @@
     await dlg({ title: '넣기 끝', text: lines.join('\n'), cancel: null });
   }
   /* ================= 무음 카메라 =================
-     시스템 카메라를 쓰지 않고, 영상 미리보기의 한 장면을 그대로 떠서 저장한다. 그래서 찰칵 소리가 없다. */
-  const cam = { stream: null, facing: 'environment', queue: Promise.resolve(), saved: 0, pending: 0, failed: 0, zoom: null, z: 1 };
+     시스템 카메라를 쓰지 않고 미리보기 영상에서 직접 뜬다. 그래서 찰칵 소리도, 녹화 시작음도 없다. */
+  const PHOTO_RES = [[4032, 3024], [3840, 2160], [3264, 2448], [2592, 1944], [1920, 1440]];
+  const cam = {
+    stream: null, mode: 'photo', deviceId: null, label: '', devices: [], zoom: null, z: 1, q4k: false, mic: true,
+    rec: null, grabbing: false, queue: Promise.resolve(), saved: 0, pending: 0, failed: 0
+  };
+  const area = t => { const s = t && t.getSettings ? t.getSettings() : {}; return (s.width || 0) * (s.height || 0); };
+  const maxPending = () => ($('camVideo').videoWidth * $('camVideo').videoHeight > 9e6 ? 2 : 3);
+  let shotNo = 0;
+  const stampName = (pre, ext, d) => {
+    const p = n => String(n).padStart(2, '0');
+    return `${pre}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${++shotNo}.${ext}`;
+  };
   function camInfo() {
-    const v = $('camVideo');
-    const parts = [v.videoWidth ? `${v.videoWidth}×${v.videoHeight}` : '준비 중', `${cam.saved}장 저장`];
-    if (cam.pending) parts.push(`${cam.pending}장 처리 중`);
-    if (cam.failed) parts.push(`${cam.failed}장 실패`);
-    $('camInfo').textContent = parts.join(' · ');
-    $('camShot').disabled = cam.pending >= 3;
+    const v = $('camVideo'), photo = cam.mode === 'photo', busy = !!cam.rec;
+    let t;
+    if (busy) t = `● ${clock((performance.now() - cam.rec.t0) / 1000)} · ${sizeText(cam.rec.bytes)}`;
+    else {
+      const parts = [v.videoWidth ? `${v.videoWidth}×${v.videoHeight}` : '준비 중', `${cam.saved}${photo ? '장' : '개'} 저장`];
+      if (cam.pending) parts.push(`${cam.pending}장 처리 중`);
+      if (cam.failed) parts.push(`${cam.failed}번 실패`);
+      t = parts.join(' · ');
+    }
+    $('camInfo').textContent = t;
+    $('camShot').className = photo ? '' : busy ? 'rec on' : 'rec';
+    $('camShot').disabled = photo && (cam.grabbing || cam.pending >= maxPending());
+    $('camLens').hidden = cam.devices.length < 2;
+    $('camLens').disabled = busy;
+    $('camLens').textContent = cam.label ? cam.label.slice(0, 16) : '렌즈 바꾸기';
+    $('camZoom').hidden = !cam.zoom;
+    $('camQ').hidden = $('camMic').hidden = photo;
+    $('camQ').disabled = $('camMic').disabled = busy;
+    $('camQ').textContent = cam.q4k ? '4K' : '1080p';
+    $('camMic').textContent = cam.mic ? '소리 녹음 켬' : '소리 녹음 끔';
+    for (const b of $('camMode').children) { b.classList.toggle('on', b.dataset.m === cam.mode); b.disabled = busy; }
+  }
+  function stopRec() {
+    const r = cam.rec;
+    if (!r) return;
+    if (r.rec.state === 'inactive') cam.rec = null; else r.rec.stop();
   }
   function stopCam() {
     if (cam.stream) { for (const t of cam.stream.getTracks()) t.stop(); cam.stream = null; }
@@ -397,30 +430,71 @@
   }
   function closeCam() {
     const had = cam.saved;
-    stopCam(); $('cam').hidden = true;
+    stopRec(); stopCam();
+    $('cam').hidden = true;
     cam.saved = cam.failed = 0;
     if (S && had) render();
   }
-  async function startCam() {
+  /* 사진 모드: 카메라가 줄 수 있는 가장 큰 화면을 찾는다. */
+  async function tune(track) {
+    let best = area(track), bestRes = PHOTO_RES[0];
+    if (!best || best >= 11e6) return;
+    for (const r of PHOTO_RES.slice(1)) {
+      if (r[0] * r[1] <= best) break;
+      try { await track.applyConstraints({ width: { ideal: r[0] }, height: { ideal: r[1] } }); } catch { continue; }
+      const a = area(track);
+      if (a > best) { best = a; bestRes = r; }
+    }
+    if (area(track) !== best) {
+      try { await track.applyConstraints({ width: { ideal: bestRes[0] }, height: { ideal: bestRes[1] } }); } catch { /* 그대로 쓴다 */ }
+    }
+  }
+  async function getStream(deviceId) {
+    const photo = cam.mode === 'photo';
+    const [w, hh] = photo ? PHOTO_RES[0] : cam.q4k ? [3840, 2160] : [1920, 1080];
+    const video = { width: { ideal: w }, height: { ideal: hh } };
+    if (!photo) video.frameRate = { ideal: 30 };
+    if (deviceId) video.deviceId = { exact: deviceId }; else video.facingMode = { ideal: 'environment' };
+    const wantMic = !photo && cam.mic;
+    try { return await navigator.mediaDevices.getUserMedia({ audio: wantMic, video }); }
+    catch (e) {
+      if (!wantMic) throw e;
+      const st = await navigator.mediaDevices.getUserMedia({ audio: false, video });   // 마이크만 막힌 경우
+      cam.mic = false;
+      return st;
+    }
+  }
+  async function startCam(deviceId, again) {
     const me = S;
     picker = true;
     try {
-      stopCam();
-      const st = await navigator.mediaDevices.getUserMedia({
-        audio: false, video: { facingMode: { ideal: cam.facing }, width: { ideal: 3840 }, height: { ideal: 2160 } }
-      });
-      if (S !== me || !me) { for (const t of st.getTracks()) t.stop(); return false; }
+      stopRec(); stopCam();
+      let st;
+      try { st = await getStream(deviceId); }
+      catch (e) { if (!deviceId) throw e; st = await getStream(null); deviceId = null; }
+      if (!me || S !== me) { for (const t of st.getTracks()) t.stop(); return false; }
       cam.stream = st; cam.z = 1; cam.zoom = null;
       const track = st.getVideoTracks()[0];
+      if (cam.mode === 'photo') await tune(track);
       try { const c = track.getCapabilities ? track.getCapabilities() : {}; if (c.zoom && c.zoom.max > 1) cam.zoom = c.zoom; } catch { /* 확대는 없어도 된다 */ }
-      $('camZoom').hidden = !cam.zoom; $('camZoom').textContent = '1x';
+      cam.label = track.label || '';
+      cam.deviceId = (track.getSettings && track.getSettings().deviceId) || deviceId || null;
+      try { cam.devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId); } catch { cam.devices = []; }
+      if (S !== me || cam.stream !== st) return false;
+      const want = me.cfg.camLabel;
+      if (!deviceId && !again && want && want !== cam.label) {
+        const d = cam.devices.find(x => x.label === want);
+        if (d) return await startCam(d.deviceId, true);
+      }
+      $('camZoom').textContent = '1x';
       const v = $('camVideo');
       v.srcObject = st; v.onloadedmetadata = camInfo; v.onresize = camInfo;
       await v.play().catch(() => {});
+      if (S !== me || cam.stream !== st) return false;
       $('cam').hidden = false; camInfo();
       return true;
     } catch (e) {
-      $('cam').hidden = true;
+      stopCam(); $('cam').hidden = true;
       await dlg({
         title: '카메라를 열 수 없습니다', cancel: null,
         text: e && e.name === 'NotAllowedError' ? '카메라 사용을 허용해야 합니다. 거절했다면 아이폰 설정에서 카메라 권한을 다시 켜 주세요.' : '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.'
@@ -434,37 +508,140 @@
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       return dlg({ title: '카메라를 열 수 없습니다', text: '이 기기에서는 소리 없이 찍기를 쓸 수 없습니다. 대신 "사진 찍기"를 써 주세요.', cancel: null });
     }
-    await startCam();
+    await startCam(null, false);
   }
-  let shotNo = 0;
-  function shoot() {
+
+  /* 단추를 누르는 순간에는 손이 흔들린다. 잇따른 5장면 가운데 가장 또렷한 것을 고른다. */
+  const nextFrame = v => new Promise(res => {
+    let done = false;
+    const f = () => { if (!done) { done = true; res(); } };
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(f);
+    setTimeout(f, 120);
+  });
+  async function grabBest(v) {
+    const w = v.videoWidth, hh = v.videoHeight, n = Math.min(512, w, hh), st = cam.stream;
+    const probe = document.createElement('canvas'); probe.width = probe.height = n;
+    const pg = probe.getContext('2d', { willReadFrequently: true });
+    const out = document.createElement('canvas'); out.width = w; out.height = hh;
+    const og = out.getContext('2d');
+    let best = -1;
+    for (let i = 0; i < 5; i++) {
+      if (i) await nextFrame(v);
+      if (cam.stream !== st || v.videoWidth !== w || v.videoHeight !== hh) break;
+      pg.drawImage(v, (w - n) >> 1, (hh - n) >> 1, n, n, 0, 0, n, n);     // 가운데를 실제 크기 그대로
+      const d = pg.getImageData(0, 0, n, n).data;
+      let s = 0;
+      for (let y = 0; y < n - 1; y++) {
+        let p = y * n * 4 + 1;
+        for (let x = 0; x < n - 1; x++, p += 4) { const a = d[p] - d[p + 4], b = d[p] - d[p + n * 4]; s += a * a + b * b; }
+      }
+      if (s > best) { best = s; og.drawImage(v, 0, 0); }
+    }
+    probe.width = probe.height = 0;
+    if (best < 0) { out.width = out.height = 0; return null; }
+    return out;
+  }
+  async function shoot() {
     const v = $('camVideo'), me = S;
-    if (!me || !cam.stream || !v.videoWidth || cam.pending >= 3) return;
-    const c = document.createElement('canvas');
-    c.width = v.videoWidth; c.height = v.videoHeight;
-    c.getContext('2d').drawImage(v, 0, 0);
+    if (!me || !cam.stream || !v.videoWidth || cam.grabbing || cam.pending >= maxPending()) return;
+    cam.grabbing = true; cam.pending++; camInfo();
     v.classList.add('blink'); setTimeout(() => v.classList.remove('blink'), 90);
-    const d = new Date(), p = n => String(n).padStart(2, '0');
-    const name = `IMG_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${++shotNo}.jpg`;
-    cam.pending++; camInfo();
+    const d = new Date();
+    let c = null;
+    try { c = await grabBest(v); } catch { /* 아래에서 실패로 센다 */ }
+    cam.grabbing = false;
+    if (!c) { cam.pending--; cam.failed++; return camInfo(); }
+    camInfo();
     cam.queue = cam.queue.then(async () => {
       try {
-        const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+        const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
         const th = await shrink(c, c.width, c.height);
-        const meta = { kind: 'image', name, type: 'image/jpeg', added: d.getTime(), folder: view.folder || '', w: c.width, h: c.height };
+        const meta = { kind: 'image', name: stampName('IMG', 'jpg', d), type: 'image/jpeg', added: d.getTime(), folder: view.folder || '', w: c.width, h: c.height };
         c.width = c.height = 0;
         if (!blob) throw new Error('그림을 만들지 못함');
         if (S !== me) return;
         const id = await Store.addFile(me.key, blob, meta, th, () => {}, () => S !== me);
         me.items.unshift({ id, ...meta, size: blob.size, chunks: Math.ceil(blob.size / Store.CHUNK) });
         cam.saved++;
+        if (S === me && $('cam').hidden) render();
       } catch (e) { if (e.name !== 'AbortError') cam.failed++; }
       finally { cam.pending--; camInfo(); }
     });
   }
-  $('camShot').onclick = shoot;
+
+  /* 영상: 녹화되는 대로 1초마다 받아서 바로 암호화해 저장한다. 긴 영상도 메모리에 쌓이지 않는다. */
+  async function startRec() {
+    const me = S, st = cam.stream, v = $('camVideo');
+    if (!me || !st || cam.rec) return;
+    let rec = null, mime = '';
+    try {
+      mime = ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+        .find(m => MediaRecorder.isTypeSupported(m)) || '';
+      rec = new MediaRecorder(st, { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: cam.q4k ? 35e6 : 10e6, audioBitsPerSecond: 128000 });
+    } catch {
+      return dlg({ title: '영상을 찍을 수 없습니다', text: '이 기기에서는 소리 없이 영상 찍기를 쓸 수 없습니다. 대신 "영상 찍기"를 써 주세요.', cancel: null });
+    }
+    const r = cam.rec = { rec, t0: performance.now(), bytes: 0, tick: 0, wl: null, error: null };
+    camInfo();
+    const type = (rec.mimeType || mime || 'video/mp4').split(';')[0];
+    const d = new Date();
+    const meta = { kind: 'video', name: stampName('VID', type.includes('webm') ? 'webm' : 'mp4', d), type, added: d.getTime(), folder: view.folder || '', w: v.videoWidth, h: v.videoHeight };
+    let thumb = null;
+    try { thumb = await shrink(v, v.videoWidth, v.videoHeight); } catch { /* 작은 그림 없이 간다 */ }
+    try { if (navigator.wakeLock) r.wl = await navigator.wakeLock.request('screen'); } catch { /* 없어도 된다 */ }
+    if (cam.rec !== r || cam.stream !== st || S !== me) { if (cam.rec === r) cam.rec = null; if (r.wl) r.wl.release().catch(() => {}); return camInfo(); }
+    const wr = Store.writer(me.key, thumb);
+    const dur = () => (performance.now() - r.t0) / 1000;
+    let chain = Promise.resolve();
+    rec.ondataavailable = e => {
+      if (!e.data || !e.data.size) return;
+      r.bytes += e.data.size;
+      chain = chain.then(async () => { if (!r.error) await wr.write(new Uint8Array(await e.data.arrayBuffer()), { ...meta, dur: dur() }); })
+        .catch(err => { r.error = err; if (rec.state !== 'inactive') rec.stop(); });
+    };
+    rec.onerror = () => { if (rec.state !== 'inactive') rec.stop(); };
+    rec.onstop = () => {
+      const total = dur();
+      clearInterval(r.tick);
+      if (r.wl) r.wl.release().catch(() => {});
+      if (cam.rec === r) cam.rec = null;
+      camInfo();
+      chain = chain.then(async () => {
+        const done = await wr.finish({ ...meta, dur: total });
+        if (!done.size) { await wr.abort(); throw new Error('빈 영상'); }
+        if (S === me) {
+          me.items.unshift({ id: wr.id, ...meta, dur: total, size: done.size, chunks: done.chunks });
+          cam.saved++;
+          if ($('cam').hidden) render();
+        }
+      }).catch(() => { cam.failed++; }).finally(() => {
+        camInfo();
+        if (r.error && r.error.name === 'QuotaExceededError' && S === me) {
+          dlg({ title: '저장 공간이 부족합니다', text: '녹화를 멈췄습니다. 그때까지 찍힌 부분은 남아 있습니다.', cancel: null });
+        }
+      });
+    };
+    r.t0 = performance.now();
+    try { rec.start(1000); } catch { cam.rec = null; if (r.wl) r.wl.release().catch(() => {}); return camInfo(); }
+    r.tick = setInterval(camInfo, 500);
+    camInfo();
+  }
+
+  $('camShot').onclick = () => { if (cam.mode === 'photo') shoot(); else if (cam.rec) stopRec(); else startRec(); };
   $('camClose').onclick = closeCam;
-  $('camFlip').onclick = () => { cam.facing = cam.facing === 'environment' ? 'user' : 'environment'; startCam(); };
+  $('camMode').onclick = e => {
+    const m = e.target.dataset.m;
+    if (!m || m === cam.mode || cam.rec) return;
+    cam.mode = m; startCam(cam.deviceId, true);
+  };
+  $('camLens').onclick = async () => {
+    if (cam.rec || cam.devices.length < 2 || !S) return;
+    const i = cam.devices.findIndex(x => x.deviceId === cam.deviceId);
+    const next = cam.devices[(i + 1) % cam.devices.length];
+    if (await startCam(next.deviceId, true) && S) { S.cfg.camLabel = cam.label; saveCfg().catch(() => {}); }
+  };
+  $('camQ').onclick = () => { if (!cam.rec) { cam.q4k = !cam.q4k; startCam(cam.deviceId, true); } };
+  $('camMic').onclick = () => { if (!cam.rec) { cam.mic = !cam.mic; startCam(cam.deviceId, true); } };
   $('camZoom').onclick = async () => {
     if (!cam.zoom || !cam.stream) return;
     const steps = [1, 2, 3].filter(z => z >= cam.zoom.min && z <= cam.zoom.max);
@@ -800,7 +977,15 @@
       $('setupWarn').hidden = false; $('sNew').disabled = $('sRestore').disabled = true;
       return show('setup');
     }
-    if (navigator.serviceWorker) navigator.serviceWorker.register('./sw.js').catch(() => {});
+    if (navigator.serviceWorker) {
+      // 새 판이 깔리면, 잠겨 있을 때 한 번 다시 불러와서 바로 새 판으로 바꾼다.
+      const hadOld = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (!hadOld) return;
+        if (!S && !C.ask && !job && !picker) location.reload(); else reloadWhenLocked = true;
+      });
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
     try { hasVault = !!(await Store.header()); }
     catch { $('setupWarn').textContent = '저장소를 열 수 없습니다. 사파리의 "개인정보 보호 브라우징"에서는 쓸 수 없습니다.'; $('setupWarn').hidden = false; }
     draw(); show(hasVault ? 'calc' : 'setup');
