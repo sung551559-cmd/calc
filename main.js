@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v24';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v25';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -1811,6 +1811,15 @@
     const st = $('stage'), e = V && V.pg[1] && [...V.pg[1].querySelectorAll('img')].find(x => x.naturalWidth);
     return e ? Math.max(0, st.clientHeight - e.naturalHeight * Math.min(st.clientWidth / e.naturalWidth, st.clientHeight / e.naturalHeight)) : 0;
   }
+  /* 화면을 거의 채우는 긴 사진인지 */
+  const isTall = free => free < $('stage').clientHeight * .25;
+  /* 확대하지 않았을 때 사진이 있을 자리. 이어보기 하는 동안에는 긴 GIF를 내려 둔 만큼(V.drop) 다음 긴 GIF도 내려서 보여 준다. */
+  function homeY() {
+    if (!V || !V.play || !V.drop || !V.pg[1] || ![...V.pg[1].querySelectorAll('img')].some(x => x.naturalWidth)) return 0;
+    const free = spare(), min = -free * (1 + V.low) / 2;
+    return isTall(free) ? Math.max(min, Math.min(min + $('stage').clientHeight / 2, V.drop)) : 0;
+  }
+  const goHome = () => { if (V && V.play && V.z === 1 && !touching()) { V.x = 0; V.y = homeY(); applyZoom(false); } };
   /* 지금 화면에서 사진이 실제로 차지하는 자리(끌거나 확대한 상태 그대로) */
   function mediaRect() {
     const p = V && V.pg[1], els = p ? [...p.querySelectorAll('.full, video, .ph')] : [], e = els.find(x => x.naturalWidth || x.videoWidth) || els[0];
@@ -1888,7 +1897,7 @@
   /* 확대한 사진이 화면 밖으로 나가 버리지 않게 옮길 수 있는 만큼만 */
   function clampPan() {
     const st = $('stage'), e = V.pg[1] && [...V.pg[1].querySelectorAll('img')].find(x => x.naturalWidth);
-    if (!e || V.z === 1) { V.x = V.y = 0; return; }
+    if (!e || V.z === 1) { V.x = 0; V.y = homeY(); return; }
     const k = Math.min(st.clientWidth / e.naturalWidth, st.clientHeight / e.naturalHeight) * V.z;
     const mx = Math.max(0, (e.naturalWidth * k - st.clientWidth) / 2), my = Math.max(0, (e.naturalHeight * k - st.clientHeight) / 2);
     V.x = Math.max(-mx, Math.min(mx, V.x)); 
@@ -1912,7 +1921,7 @@
     const vw = $('viewer');
     vw.style.setProperty('--vt', $('vHead').offsetHeight + 'px'); vw.style.setProperty('--vb', $('vFoot').offsetHeight + 'px');
     v.pg = [v.list[v.i - 1], it, v.list[v.i + 1]].map(x => x ? pageOf(x) : null);
-    $('stage').replaceChildren(...v.pg.filter(Boolean)); place(0, false);
+    $('stage').replaceChildren(...v.pg.filter(Boolean)); place(0, false); goHome();
     const cur = v.pg[1], ph = cur.querySelector('.ph');
     if (wait) { await new Promise(r => setTimeout(r, wait)); if (stale()) return; }   // 띠를 훑는 동안에는 원본을 열지 않는다
     const say = t => { let p = cur.querySelector('.info'); if (!p) { p = h('p', { class: 'info' }); cur.append(p); } p.textContent = t; };
@@ -1932,7 +1941,7 @@
       const len = v.play ? await gifLength(got).catch(() => 0) || 3000 : 0;
       if (stale()) return;
       const img = h('img', { class: 'full', alt: '' });
-      img.onload = () => { if (stale()) return; hush(); img.style.opacity = 1; if (ph) ph.style.visibility = 'hidden'; saveThumbFromImage(me, it, img); if (v.play) playNext(v, tok, len); };
+      img.onload = () => { if (stale()) return; hush(); goHome(); img.style.opacity = 1; if (ph) ph.style.visibility = 'hidden'; saveThumbFromImage(me, it, img); if (v.play) playNext(v, tok, len); };
       img.onerror = () => { if (stale()) return; if (v.play) playNext(v, tok, 2000); say('이 형식은 여기서 볼 수 없습니다.\n"…"에서 꺼내서 보세요.'); };
       img.src = u; cur.append(img); applyZoom(false);
     } else if (it.kind === 'video') {
@@ -2018,7 +2027,7 @@
       if (!g || g.mode || !V || ps.size !== 1 || V.z !== 1 || V.list[V.i].kind !== 'image') return;
       g.free = spare(); g.low = V.low; g.mode = 'lift'; clearTimeout(tapT); lastTap = null;
       const q = [...ps.values()][0], H = st.clientHeight; g.y = q.y; g.vy = V.y;
-      g.tall = g.free < H * .25;   // 화면을 거의 채우는 긴 사진: 아래가 화면 밖으로 나가도 내릴 수 있다. 기억하지 않고, 다음 사진에서는 제자리로 온다
+      g.tall = isTall(g.free);   // 화면을 거의 채우는 긴 사진: 아래가 화면 밖으로 나가도 내릴 수 있다. 기억하지 않고, 다음 사진에서는 제자리로 온다
       g.min = -g.free * (1 + g.low) / 2; g.max = g.min + H / 2;
       lift(true);
     };
@@ -2100,13 +2109,13 @@
         g = null;
         if (V.z < .78 && !lost) return shutViewer();   // 오므리면 목록으로
         $('vBg').style.opacity = '';
-        if (V.z < 1.02) { V.z = 1; V.x = V.y = 0; } else { V.z = Math.min(V.z, 8); clampPan(); }
+        if (V.z < 1.02) { V.z = 1; V.x = 0; V.y = homeY(); } else { V.z = Math.min(V.z, 8); clampPan(); }
         return applyZoom(true);
       }
       g = null;
       const dx = e.clientX - k.x, dy = e.clientY - k.y, a = k.tr[0], b = k.tr[k.tr.length - 1], ms = a && b ? Math.max(1, b[0] - a[0]) : 1;
       const vx = a ? (b[1] - a[1]) / ms : 0, vy = a ? (b[2] - a[2]) / ms : 0;
-      if (k.mode === 'lift') { if (lost) { setLow(k.low); V.y = k.vy; applyZoom(false); } else keepLow(); return lift(false); }
+      if (k.mode === 'lift') { if (lost) { setLow(k.low); V.y = k.vy; applyZoom(false); } else if (k.tall) V.drop = V.y; else keepLow(); return lift(false); }
       if (k.mode === 'pan') { V.x += vx * 90; V.y += vy * 90; clampPan(); return applyZoom(true); }
       if (k.mode === 'page') {
         const go = !lost && (Math.abs(dx) > st.clientWidth * .33 || (Math.abs(vx) > .35 && vx * dx > 0));
