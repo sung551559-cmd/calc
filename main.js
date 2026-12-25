@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v21';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v22';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -1191,7 +1191,7 @@
       rows.push(h('p', { class: 'hint', text: '"가볍게"는 화면이 부드럽고 파일이 작습니다. 글씨를 찍을 때는 "크게"를 권합니다.' }));
       rows.push(seg('찍는 방식', [['merge', '깨끗하게'], ['fast', '빠르게'], ...(canApple() ? [['apple', '아이폰식']] : [])], camHow(), val => set('camHow', val)));
       rows.push(h('p', { class: 'hint', text: { merge: '소리 없이 찍습니다. 어두워서 자글자글하면 6장을 한 장으로 합치고, 밝으면 가장 또렷한 한 장만 바로 저장합니다.', fast: '소리 없이 가장 또렷한 한 장만 저장합니다.',
-        apple: '아이폰의 사진 처리를 씁니다. 화질은 가장 좋을 수 있지만 찰칵 소리가 날 수 있습니다. 조용한 곳에서 쓰기 전에 먼저 시험해 보세요.' }[camHow()] + (cam.last ? `\n방금 찍은 사진: ${cam.last}` : '') }));
+        apple: '아이폰의 사진 처리를 씁니다. 밝기는 "깨끗하게"보다 약간만 밝게 맞춥니다. 화질은 가장 좋을 수 있지만 찰칵 소리가 날 수 있습니다. 조용한 곳에서 쓰기 전에 먼저 시험해 보세요.' }[camHow()] + (cam.last ? `\n방금 찍은 사진: ${cam.last}` : '') }));
       rows.push(seg('비율', [['4:3', '4:3'], ['16:9', '16:9'], ['1:1', '1:1']], c.camRatio || '4:3', val => set('camRatio', val)));
       rows.push(seg('색감', [['vivid', '기본 카메라처럼'], ['raw', '원본']], c.camLook || 'vivid', val => set('camLook', val)));
       rows.push(seg('자동 보정', [[false, '끔'], [true, '켬']], !!c.camAuto, val => set('camAuto', val)));
@@ -1421,11 +1421,11 @@
   }
   /* 색감(대비)과 밝기를 사진에 넣는다. 미리보기 캔버스의 CSS contrast() brightness() 와 같은 계산(그 순서대로).
      큰 사진도 메모리를 적게 쓰도록 띠 단위로 나눠서 고친다. */
-  function applyLook(c, contrast, bright) {
+  function applyLook(c, contrast, bright, gamma = 1) {
     const g = c.getContext('2d'), W = c.width, H = c.height;
     const lut = new Uint8ClampedArray(256);
     // CSS 처럼 대비 다음에 한 번 0~1 로 자르고 밝기를 곱한다(밝기를 낮출 때 흰 부분이 미리보기와 같게)
-    for (let i = 0; i < 256; i++) lut[i] = Math.min(1, Math.max(0, (i / 255 - 0.5) * contrast + 0.5)) * bright * 255;
+    for (let i = 0; i < 256; i++) lut[i] = Math.min(1, Math.max(0, ((i / 255) ** gamma - 0.5) * contrast + 0.5)) * bright * 255;
     for (let y = 0; y < H; y += 256) {
       const bh = Math.min(256, H - y), img = g.getImageData(0, y, W, bh), d = img.data;
       for (let p = 0; p < d.length; p += 4) { d[p] = lut[d[p]]; d[p + 1] = lut[d[p + 1]]; d[p + 2] = lut[d[p + 2]]; }
@@ -1454,26 +1454,40 @@
     if (n) return s;
     s.cancel(); return null;
   }
+  /* "아이폰식"이 너무 밝다고 해서(2026-12-25), 같은 순간의 화면을 "깨끗하게"로 찍었을 때보다 APPLE_UP 배만 밝게 맞춘다.
+     작은 그림 두 장(화면 a, 아이폰 사진 b)의 평균 밝기로 곡선의 세기(감마)를 구한다. 검정과 흰색은 그대로 남는다. */
+  const APPLE_UP = 1.08;
+  function appleGamma(a, b) {
+    const Y = (d, f) => { let m = 0; for (let i = 0; i < d.length; i += 4) m += 0.2126 * f(d[i] / 255) + 0.7152 * f(d[i + 1] / 255) + 0.0722 * f(d[i + 2] / 255); return m / (d.length / 4); };
+    const want = Y(a, x => Math.min(1, Math.max(0, (x - 0.5) * LOOK.c + 0.5))) * APPLE_UP;
+    let lo = 0.8, hi = 2.2;
+    for (let i = 0; i < 18; i++) { const g = (lo + hi) / 2; if (Y(b, x => x ** g) > want) lo = g; else hi = g; }
+    return (lo + hi) / 2;
+  }
   /* 아이폰의 사진 기능으로 찍는다. 실패하거나 까만 사진이 나오면(사파리의 알려진 문제) null → 원래 방식으로 찍는다. */
   async function grabApple() {
     const t = cam.stream && cam.stream.getVideoTracks()[0];
     if (!t) return null;
     let img = null, url = '';
+    const eye = document.createElement('canvas'); eye.width = eye.height = 64;
+    const eg = eye.getContext('2d', { willReadFrequently: true });
+    const small = (src, w, hh) => { const r = cropOf(w, hh); eg.drawImage(src, r.sx, r.sy, r.w, r.h, 0, 0, 64, 64); return eg.getImageData(0, 0, 64, 64).data; };
+    const light = d => { let m = 0; for (let i = 0; i < d.length; i += 4) m += d[i] + d[i + 1] + d[i + 2]; return m / (d.length / 4 * 3); };
     try {
+      const v = $('camVideo'), a = small(v, v.videoWidth, v.videoHeight);
       const ic = new ImageCapture(t), c = await ic.getPhotoCapabilities().catch(() => null), o = {};
       if (c && c.imageWidth && c.imageWidth.max && c.imageHeight && c.imageHeight.max) { o.imageWidth = c.imageWidth.max; o.imageHeight = c.imageHeight.max; }   // 안 적으면 가장 작은 크기로 찍힌다
       const blob = await Promise.race([ic.takePhoto(o), new Promise((_, no) => setTimeout(() => no(new Error('시간 초과')), 8000))]);
       if (!blob || !blob.size) return null;
       url = URL.createObjectURL(blob); img = new Image(); img.src = url; await img.decode();
       const W = img.naturalWidth, H = img.naturalHeight, cr = cropOf(W, H);
-      const eye = document.createElement('canvas'); eye.width = eye.height = 16;
-      const eg = eye.getContext('2d', { willReadFrequently: true }), light = src => { eg.drawImage(src, 0, 0, 16, 16); const d = eg.getImageData(0, 0, 16, 16).data; let m = 0; for (let i = 0; i < d.length; i += 4) m += d[i] + d[i + 1] + d[i + 2]; return m / 768; };
-      if (light(img) < 3 && light($('camVideo')) > 10) return null;
+      const b = small(img, W, H);
+      if (light(b) < 3 && light(a) > 10) return null;
       const out = document.createElement('canvas'); out.width = cr.w; out.height = cr.h;
       out.getContext('2d').drawImage(img, cr.sx, cr.sy, cr.w, cr.h, 0, 0, cr.w, cr.h);
-      return { c: out, blob: cr.w === W && cr.h === H && /jpeg/.test(blob.type) ? blob : null };
+      return { c: out, gamma: appleGamma(a, b), blob: cr.w === W && cr.h === H && /jpeg/.test(blob.type) ? blob : null };
     } catch { return null; }
-    finally { if (img) img.removeAttribute('src'); if (url) URL.revokeObjectURL(url); }
+    finally { eye.width = eye.height = 0; if (img) img.removeAttribute('src'); if (url) URL.revokeObjectURL(url); }
   }
   /* 지금 화면의 잡티 크기. 잇따른 두 장면의 차이를 작은 칸으로 나눠 재고, 움직임·무늬가 적은 칸(아래쪽 20%)의 값을 쓴다. 모르면 null. */
   async function noiseNow(v) {
@@ -1545,11 +1559,11 @@
         } else last = apple ? '아이폰 사진 기능으로 저장' : how === 'apple' ? '아이폰 사진 기능이 안 돼서 한 장으로 저장' : nz !== null ? '깨끗해서 한 장으로 저장' : '한 장으로 저장';
         if (nz !== null) last += ` · 잡티 ${nz.toFixed(1)}`;
         const w = c.width, hh = c.height;
-        // 아이폰 사진 기능으로 찍은 것은 색이 이미 기본 카메라 색이라 색감을 넣지 않는다
+        // 아이폰 사진 기능으로 찍은 것은 대비 대신 밝기만 맞춘다. 색감을 "원본"으로 고르면 아이폰이 준 그대로 둔다
         // 자동 보정을 켰으면 그것이 색감까지 맞추므로 여기서 또 넣지 않는다
-        const fix = auto && typeof Editor !== 'undefined' && Editor.auto, k = look && !apple && !fix, change = fix || k || bright !== 1;
+        const fix = auto && typeof Editor !== 'undefined' && Editor.auto, k = look && !fix, change = fix || k || bright !== 1;
         if (fix) await Editor.auto(c).catch(() => {});
-        if (k || bright !== 1) applyLook(c, k ? LOOK.c : 1, bright);
+        if (k || bright !== 1) applyLook(c, k && !apple ? LOOK.c : 1, bright, k && apple ? apple.gamma : 1);
         const blob = apple && apple.blob && !change ? apple.blob : await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
         if (!blob) throw new Error('그림을 만들지 못함');
         const th = await shrink(c, w, hh);
