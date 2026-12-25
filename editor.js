@@ -105,9 +105,11 @@ const Editor = (() => {
     const k = st.adj.auto / 100, v = n => clamp(st.adj[n] / 100 + (auto && auto[n] || 0) * k, -1, 1);
     const ev = v('ev'), t = v('tmp'), n = v('tnt');
     const wb = [Math.exp(.34 * t + .1 * n), Math.exp(.03 * t - .2 * n), Math.exp(-.42 * t + .1 * n)];
+    const wu = (auto && auto.wu || 0) * k, wv = (auto && auto.wv || 0) * k; // 자동이 찾은 조명 색(조절 막대보다 넓은 범위)
+    wb[0] *= Math.exp(wu); wb[2] *= Math.exp(wv);
     const l = wb[0] * .2126 + wb[1] * .7152 + wb[2] * .0722;
     const f = filterOf(st.fil);
-    return { lin: ev !== 0 || t !== 0 || n !== 0, g: Math.pow(2, ev * 2), wb: wb.map(x => x / l), br: Math.pow(2, -v('br') * .75),
+    return { lin: ev !== 0 || t !== 0 || n !== 0 || wu !== 0 || wv !== 0, wk: wu !== 0 || wv !== 0 ? 1 : 0, g: Math.pow(2, ev * 2), wb: wb.map(x => x / l), br: Math.pow(2, -v('br') * .75),
       hl: v('hl'), sh: v('sh'), ct: v('ct'), sat: v('sat'), shp: Math.max(0, v('shp')), vig: v('vig'), f, fa: f.id ? st.amt / 100 : 0 };
   }
   const NEUTRAL = { adj: { auto: 0, ev: 0, br: 0, ct: 0, hl: 0, sh: 0, sat: 0, tmp: 0, tnt: 0, shp: 0, vig: 0 }, fil: '', amt: 100 };
@@ -125,7 +127,7 @@ void main(){ ivec2 p=ivec2(gl_FragCoord.xy); float a=g(p)*uK[0];
 precision highp float; precision highp int; precision highp sampler2D;
 uniform sampler2D uTex,uBlur,uMap;
 uniform vec3 uA0,uA1,uC0,uC1; uniform vec4 uM; uniform vec2 uCS; uniform float uH,uOut,uPx; uniform int uMode;
-uniform bool uLin; uniform float uG,uBr,uHl,uSh,uCt,uSat,uShp,uVig,uFa,uFg,uFc; uniform vec3 uWb,uFs,uFh,uFl,uFw; uniform mat3 uFm;
+uniform bool uLin; uniform float uWk; uniform float uG,uBr,uHl,uSh,uCt,uSat,uShp,uVig,uFa,uFg,uFc; uniform vec3 uWb,uFs,uFh,uFl,uFw; uniform mat3 uFm;
 out vec4 o;
 const vec3 W=vec3(.2126,.7152,.0722);
 vec3 toL(vec3 c){ return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),step(vec3(.04045),c)); }
@@ -150,7 +152,9 @@ void main(){
  vec3 c=pick(t); float y=dot(c,W);
  vec2 ab=texture(uMap,t*uM.xy+uM.zw).rg; float b=clamp(ab.x*y+ab.y,0.,1.);
  if(uShp>0.){ float d=y-texture(uBlur,t/ts).r; c=clamp(c+d*uShp*2.6/(1.+7.*abs(d)),0.,1.); }
- if(uLin){ c=toS(clamp(ex(toL(c)*uWb),0.,1.)); b=toS(clamp(ex(toL(vec3(b))),0.,1.)).r; }
+ if(uLin){ vec3 lc=toL(c),x=lc*uWb; // 하얗게 날아간 곳(전등·창문)은 색을 빼도 하얗게 남긴다
+  if(uWk>0.) x=mix(x,vec3(dot(lc,W)),smoothstep(.88,1.,max(c.r,max(c.g,c.b)))*smoothstep(.35,.9,min(c.r,min(c.g,c.b))));
+  c=toS(clamp(ex(x),0.,1.)); b=toS(clamp(ex(toL(vec3(b))),0.,1.)).r; }
  if(uBr!=1.){ c=pow(c,vec3(uBr)); b=pow(b,uBr); }
  if(uHl!=0.||uSh!=0.){ float d=1.-b,g=exp2(uSh*1.3*d*d*d); g*=uHl<0.?exp2(uHl*.46*b*b*b):1.+uHl*b*d; c*=min(g,1./max(max(c.r,max(c.g,c.b)),1e-4)); }
  if(uCt!=0.) c=sc(c,uCt);
@@ -234,7 +238,7 @@ void main(){
           gl.uniform3f(u.uC0, g.C[0], g.C[1], g.C[2]); gl.uniform3f(u.uC1, g.C[3], g.C[4], g.C[5]);
           gl.uniform4f(u.uM, 1 / (s.qx * W), 1 / (s.qy * H), s.x0 / W, s.y0 / H); gl.uniform2f(u.uCS, g.cs[0], g.cs[1]);
           gl.uniform1f(u.uH, cv.height); gl.uniform1f(u.uOut, g.out); gl.uniform1f(u.uPx, g.px); gl.uniform1i(u.uMode, g.mode);
-          gl.uniform1i(u.uLin, pk.lin ? 1 : 0); gl.uniform1f(u.uG, pk.g); gl.uniform3fv(u.uWb, pk.wb); gl.uniform1f(u.uBr, pk.br);
+          gl.uniform1i(u.uLin, pk.lin ? 1 : 0); gl.uniform1f(u.uWk, pk.wk); gl.uniform1f(u.uG, pk.g); gl.uniform3fv(u.uWb, pk.wb); gl.uniform1f(u.uBr, pk.br);
           gl.uniform1f(u.uHl, pk.hl); gl.uniform1f(u.uSh, pk.sh); gl.uniform1f(u.uCt, pk.ct); gl.uniform1f(u.uSat, pk.sat);
           gl.uniform1f(u.uShp, pk.shp); gl.uniform1f(u.uVig, pk.vig); gl.uniform1f(u.uFa, pk.fa);
           gl.uniformMatrix3fv(u.uFm, true, f.m); gl.uniform1f(u.uFg, f.gam); gl.uniform1f(u.uFc, f.ct);
@@ -306,7 +310,8 @@ void main(){
       }
       if (pk.shp > 0) { const d = y0 - mix2(s.blur, tw, th, tx, ty), a = d * pk.shp * 2.6 / (1 + 7 * Math.abs(d)); r = c01(r + a); gr = c01(gr + a); b = c01(b + a); }
       if (pk.lin) {
-        r = toS(c01(ex(toL(r) * pk.wb[0]))); gr = toS(c01(ex(toL(gr) * pk.wb[1]))); b = toS(c01(ex(toL(b) * pk.wb[2])));
+        const lr = toL(r), lg = toL(gr), lb = toL(b), hot = pk.wk ? smooth(.88, 1, Math.max(r, gr, b)) * smooth(.35, .9, Math.min(r, gr, b)) : 0, ly = (lr * .2126 + lg * .7152 + lb * .0722) * hot;
+        r = toS(c01(ex(lr * pk.wb[0] * (1 - hot) + ly))); gr = toS(c01(ex(lg * pk.wb[1] * (1 - hot) + ly))); b = toS(c01(ex(lb * pk.wb[2] * (1 - hot) + ly)));
         if (needBase) bs = toS(c01(ex(toL(bs))));
       }
       if (pk.br !== 1) { r = Math.pow(r, pk.br); gr = Math.pow(gr, pk.br); b = Math.pow(b, pk.br); if (needBase) bs = Math.pow(bs, pk.br); }
@@ -365,25 +370,64 @@ void main(){
     for (let i = 0; i < n; i++) { const v = Math.max(0, mII[i] - mI[i] * mI[i]); a[i] = v / (v + .008); b[i] = mI[i] * (1 - a[i]); }
     return { w, h, a: box(a), b: box(b) };
   }
-  function autoOf(d) {
-    const hist = new Uint32Array(256), n = d.length / 4; let R = 0, G = 0, B = 0, cn = 0, sat = 0;
-    for (let i = 0; i < d.length; i += 4) {
-      const r = d[i], g = d[i + 1], b = d[i + 2], y = r * .2126 + g * .7152 + b * .0722, k = Math.max(r, g, b) - Math.min(r, g, b);
-      hist[Math.round(y)]++; sat += k / 255;
-      if (y > 40 && y < 245 && k < 40) { R += r; G += g; B += b; cn++; } // 거의 회색인 곳만 보고 색 치우침을 짐작(살색·노을은 빠진다)
-    }
+  const LIN = new Float32Array(256).map((_, i) => toL(i / 255));
+  /* 자동 보정값(v29 에서 새로 짬). 밝기 분포와, 어두운 곳~밝은 곳이 저마다 어떤 색을 띠는지를 본다.
+     - 조명 때문에 노란 사진은 어두운 곳도 밝은 곳도 한결같이 노랗다. 노을은 밝은 하늘만 노랗고 그늘은 아니다. 그래서 "모든 밝기에서 겹치는 만큼"만 뺀다.
+     - 밤 사진은 거의 까만 점이 많다. 억지로 밝히면 잡티 낀 회색이 되므로 조금만 손댄다.
+     - 이미 알맞은 사진은 거의 그대로 둔다. */
+  function autoOf(d, w, h) {
+    const n = d.length / 4, hist = new Uint32Array(256), Y = new Float32Array(n); let sat = 0;
+    for (let i = 0, j = 0; j < n; i += 4, j++) { const y = d[i] * .2126 + d[i + 1] * .7152 + d[i + 2] * .0722; Y[j] = y / 255; hist[Math.round(y)]++; sat += (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2])) / 255; }
+    sat /= n;
     const pc = p => { let s = 0; for (let i = 0; i < 256; i++) { s += hist[i]; if (s >= p * n) return i / 255; } return 1; };
-    const lo = pc(.01), mid = pc(.5), hi = pc(.99), dark = pc(.2), light = pc(.85); sat /= n;
-    // 밤처럼 일부러 어두운 장면은 억지로 밝히면 잡티 낀 회색이 되고, 흰 종이·눈은 어둡게 하면 회색 종이가 된다. 둘 다 거의 그대로 둔다.
-    const night = .25 + .75 * smooth(.05, .2, mid), page = 1 - smooth(.55, .78, mid);
-    const goal = v => Math.log2(toL(v) / Math.max(toL(mid), .004)) * .16; // 가운데 밝기가 .47~.58 이면 이미 알맞으니 건드리지 않는다
-    let ev = clamp(mid < .47 ? goal(.47) : mid > .58 ? goal(.58) : 0, -.12, .36);
-    if (hi > .98 && ev > 0) ev *= .6;
-    ev *= ev > 0 ? night : page;
-    const o = { ev, ct: (clamp((.88 - (hi - lo)) * .5, 0, .2) + .05) * night, sh: clamp((.24 - dark) * 1.6, 0, .35) * night,
-      hl: -clamp((light - .8) * 1.8, 0, .35) * page, sat: sat < .02 ? 0 : clamp((.32 - sat) * .4, 0, .1) * night, tmp: 0, tnt: 0 };
-    if (cn > n * .2 && sat > .02) { const g = G / cn; o.tmp = clamp((B - R) / cn / 255 * .7, -.07, .07); o.tnt = clamp((g - (R + B) / cn / 2) / 255 * .7, -.05, .05); }
-    return o;
+    const p1 = pc(.01), p20 = pc(.2), p50 = pc(.5), p80 = pc(.8), p85 = pc(.85), p99 = pc(.99);
+    let black = 0; for (let i = 0; i < 12; i++) black += hist[i]; black /= n;
+    // 밝기 순서로 네 무리(어두운 1/3 · 가운데 · 밝은 1/3 · 가장 밝은 7%)의 색 치우침. u: 빨강 쪽, v: 파랑 쪽(노랑이면 음수)
+    let use = 0; const cum = new Float32Array(257), ok = i => Y[i] > .03 && Math.max(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]) < 250;
+    const cnt = new Uint32Array(256); for (let i = 0; i < n; i++) if (ok(i)) { cnt[Math.min(255, Math.round(Y[i] * 255))]++; use++; }
+    for (let i = 0; i < 256; i++) cum[i + 1] = cum[i] + cnt[i] / Math.max(1, use);
+    const B = [[0, .33], [.33, .67], [.67, 1], [.93, 1]].map(r => ({ r, R: 0, G: 0, B: 0 }));
+    for (let i = 0; i < n; i++) if (ok(i)) {
+      const q = Math.min(255, Math.round(Y[i] * 255)), at = (cum[q] + cum[q + 1]) / 2, r = LIN[d[i * 4]], g = LIN[d[i * 4 + 1]], b = LIN[d[i * 4 + 2]], t = r + g + b + 1e-6;
+      for (const x of B) if (at >= x.r[0] && at <= x.r[1]) { x.R += r / t; x.G += g / t; x.B += b / t; }
+    }
+    for (const x of B) { const some = x.G > 0; x.u = some ? Math.log((x.R + 1e-4) / (x.G + 1e-4)) : 0; x.v = some ? Math.log((x.B + 1e-4) / (x.G + 1e-4)) : 0; }
+    const lowU = Math.min(...B.map(x => x.u)), highV = Math.max(...B.map(x => x.v)), highU = Math.max(...B.map(x => x.u)), lowV = Math.min(...B.map(x => x.v));
+    // 노을: 위쪽이 아래쪽보다 훨씬 밝고 매끈하며 노랗다
+    let up = 0, down = 0, rough = 0, ur = 0, ub = 0, ug = 0; const hh = Math.max(1, Math.floor(h * .45));
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (y < hh) { up += Y[i]; ur += LIN[d[i * 4]]; ug += LIN[d[i * 4 + 1]]; ub += LIN[d[i * 4 + 2]]; if (x) rough += Math.abs(Y[i] - Y[i - 1]); } else if (y >= h - hh) down += Y[i];
+    }
+    up /= w * hh; down /= w * hh; rough /= w * hh * Math.max(up, .05);
+    const warmUp = Math.log((ur + .01) / (ub + .01)), sky = smooth(1.25, 1.9, up / Math.max(down, .02)) * (1 - smooth(.035, .08, rough)) * smooth(.3, .8, warmUp) * (1 - smooth(.03, .12, black));
+    const split = smooth(.25, .6, B[2].u - B[2].v) * smooth(.12, .5, Math.max(highV - B[3].v, highV - B[2].v)) * smooth(1.15, 1.6, up / Math.max(down, .02)) * smooth(-.5, -.2, highV);   // 그늘까지 노라면 노을이 아니라 조명이다
+    const dusk = Math.max(sky, split), blue = smooth(.2, .5, (B[0].v + B[1].v) / 2) * smooth(.4, .7, p99) * smooth(.34, .24, p50);   // blue: 해 진 뒤 푸른 시간
+    const lamps = smooth(.2, .34, black) * smooth(.6, .8, p99) * smooth(.17, .08, up) * smooth(.1, .4, B[2].u);   // 까만 하늘 아래 노란 불빛(낮에 창문만 밝은 어두운 방은 아니다)
+    const night = Math.max(smooth(.42, .62, black), .6 * blue, .6 * lamps);
+
+    // 색: 노란 쪽은 겹치는 만큼에서 약한 것은 반쯤, 심한 것은 거의 다 뺀다. 조금 따뜻한 느낌은 남긴다.
+    let wu = 0, wv = 0;
+    if (lowU > .04 && highV < -.06) {
+      const m = lowU - highV, k = (.45 + .42 * smooth(.3, 1.1, m)) * smooth(.12, .4, m) * (1 - .85 * dusk) * (1 - .8 * night);
+      wv = Math.min(1.25, -highV * k); const left = x => Math.max(0, x.u - .42 * Math.max(0, -x.v - wv));
+      wu = -Math.min(.85, lowU * k, (left(B[2]) + left(B[3])) / 2);   // 노랑이 남았는데 빨강만 빼면 풀빛이 된다
+    } else if (highU < .05 && lowV > .08) {   // 푸른 쪽은 조금만(해 질 녘 푸른빛은 남긴다)
+      const k = .4 * smooth(.12, .3, p50) * (1 - night);
+      wu = Math.min(.25, -Math.min(0, highU) * k); wv = -Math.min(.25, lowV * k);
+    }
+
+    // 밝기: 가운데 밝기를 .42 쪽으로. 이미 .36 을 넘으면 건드리지 않는다.
+    const stops = v => Math.log2(toL(v));
+    let ev = p50 < .36 ? Math.min(2.6, stops(.42) - stops(Math.max(p50, .03))) * .72 : 0;
+    ev = Math.min(ev, Math.max(.15, stops(.9) - stops(Math.max(p80, .05))));   // 밝은 곳이 많으면 날아가지 않을 만큼만
+    if (p99 > .985) ev *= .8;
+    ev *= smooth(.36, .25, p50) * (1 - .45 * smooth(.4, .6, pc(.88)) * (1 - smooth(.75, .95, p99))) * (1 - .82 * night) * (1 - .7 * dusk);
+    let sh = clamp((.3 - p20) * 1.7, 0, .5) * (1 - .75 * night) * (1 - .6 * dusk) * smooth(.62, .3, Math.min(p50, .6));
+    if (p50 > .66 && p20 > .35) ev = -.12 * (1 - smooth(.7, .82, p50));       // 허옇게 뜬 사진만 살짝 낮춘다(흰 종이·눈은 그대로)
+    const lift = Math.max(0, ev), calm2 = (1 - .7 * night) * (1 - .5 * dusk), span = Math.min(1, p99 * Math.pow(2, lift * .6)) - p1;
+    return { ev: clamp(ev / 2, -.1, .95), sh, ct: (clamp((.86 - span) * .6, 0, .24) + .04) * calm2 + .05 * Math.min(1, lift),
+      hl: -clamp((p85 - .8) * 1.6 + lift * .12, 0, .4) * (1 - smooth(.6, .8, p50)), sat: sat < .02 ? 0 : clamp((.3 - sat) * .4, 0, .1) * calm2, tmp: 0, tnt: 0, wu, wv };
   }
 
   // 화면용으로 줄인 그림에서 밝기 지도와 자동 보정값 뽑기
@@ -392,7 +436,7 @@ void main(){
     try {
       const x = sm.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(c, 0, 0, sm.width, sm.height);
       const data = x.getImageData(0, 0, sm.width, sm.height).data;
-      return { data, map: makeMap(data, sm.width, sm.height), auto: autoOf(data) };
+      return { data, map: makeMap(data, sm.width, sm.height), auto: autoOf(data, sm.width, sm.height) };
     } finally { drop(sm); }
   }
 
@@ -453,12 +497,21 @@ void main(){
     const p = line.then(() => autoRun(cv, strength)).catch(() => {}).then(() => cv);
     line = p; return p;
   }
-  async function autoRun(cv, strength) {
+  /* 딸깍 보정: 값만 뽑고(look), 나중에 그 값으로 그린다(fix). 값은 사진 정보에 적어 두므로 원본도 저장 공간도 그대로다. */
+  function look(cv) {
+    const a = study(cv).auto, o = {};
+    for (const k of ['ev', 'ct', 'sh', 'hl', 'sat', 'wu', 'wv']) { const x = Math.round(a[k] * 1000) / 1000; if (x) o[k] = x; }
+    return o;
+  }
+  function fix(cv, o) {
+    const p = line.then(() => autoRun(cv, 100, o)); line = p.catch(() => {}); return p.then(() => cv);
+  }
+  async function autoRun(cv, strength, given) {
     const n = Number(strength), W = cv.width, H = cv.height, x = cv.getContext('2d');
     if (!(n > 0) || !W || !H || !x) return;
     const b = pre({ img: cv, W, H }, 0, 0, W, H, Math.min(1, PREV / Math.max(W, H)));
     let a; try { a = study(b.c); } finally { drop(b.c); }
-    const pk = pack({ ...NEUTRAL, adj: { ...NEUTRAL.adj, auto: Math.min(100, n) } }, a.auto);
+    const pk = pack({ ...NEUTRAL, adj: { ...NEUTRAL.adj, auto: Math.min(100, n) } }, given || a.auto);
     const tmp = canvas(1, 1), tx = tmp.getContext('2d', { alpha: false }); let R = null, slow = false;
     const make = () => { if (!slow) R = gpu(canvas(1, 1), a.map, W, H); if (!R) { slow = true; R = cpu(canvas(1, 1), a.map, W, H); } if (!R) throw new Error('no renderer'); };
     const fallen = () => { try { R.end(); } catch (e) { /* 이미 잃은 것 */ } R = null; slow = true; };
@@ -506,10 +559,10 @@ void main(){
     s.resolve(result);
   }
 
-  function open({ blob, name } = {}) {
+  function open({ blob, name, state } = {}) {
     close();
     return new Promise(resolve => {
-      const s = cur = { resolve, name, dead: false, ac: new AbortController(), t: {}, jobs: [], raf: 0, traf: 0, tab: 'adj', tool: 'ev', hist: [], hi: 0,
+      const s = cur = { resolve, name, state, dead: false, ac: new AbortController(), t: {}, jobs: [], raf: 0, traf: 0, tab: 'adj', tool: 'ev', hist: [], hi: 0,
         v: null, z: { k: 1, x: 0, y: 0 }, orig: false, fast: false, ptr: new Map(), lost: 0 };
       build(s);
       load(s, blob).catch(() => { if (!s.dead) fail(s); });
@@ -528,6 +581,8 @@ void main(){
     s.small = { data: a.data, tw: a.map.w, th: a.map.h, x0: 0, y0: 0, qx: a.map.w / W, qy: a.map.h / H, sig: .9, blur: null };
     s.st = { ...JSON.parse(JSON.stringify(NEUTRAL)), d: [1, 0, 0, 1], ang: 0, box: { x: 0, y: 0, w: W, h: H }, ratio: 'free' };
     s.first = keyOf(s.st); s.hist = [JSON.stringify(s.st)]; s.hi = 0;
+    const old = s.state; s.state = null;   // 하다 만 편집을 잇는다(사진 크기가 같을 때만)
+    if (old && old.W === W && old.H === H && old.st && old.st.adj && old.st.box) { s.st = { ...s.st, ...old.st, adj: { ...s.st.adj, ...old.st.adj } }; s.hist.push(JSON.stringify(s.st)); s.hi = 1; }
     renderer(s, base);
     s.ready = true; s.ui.wait.hidden = true; s.root.classList.remove('ed-loading');
     s.ro = new ResizeObserver(() => { if (s.dead) return; view(s, false); ruler(s); }); s.ro.observe(s.ui.stage); s.ro.observe(s.ui.rul);
@@ -954,5 +1009,7 @@ void main(){
     for (const t of ['pointerup', 'pointercancel']) st.addEventListener(t, up, on);
   }
 
-  return { open, close, auto };
+  /* 하던 편집(바꾼 것이 없으면 null). 앱을 나가도 이어서 할 수 있게 밖에서 저장해 둔다. */
+  const state = () => cur && changed(cur) ? { W: cur.W, H: cur.H, st: cur.st } : null;
+  return { open, close, auto, look, fix, state };
 })();

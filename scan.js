@@ -841,11 +841,12 @@ const Scan = (() => {
     s.resolve(result);
   }
 
-  function open({ blobs, name } = {}) {
+  function open({ blobs, name, state: old } = {}) {
     close();
     return new Promise((resolve) => {
-      const s = S = { resolve, dead: false, off: [], urls: new Set(), canvases: new Set(), i: 0, mode: 'view', seq: 0, chain: Promise.resolve(), name: name || '',
-        pages: Array.from(blobs || []).map((blob) => ({ blob, look: 'color', rot: 0, corners: null, auto: true, sure: true, thumb: null })) };
+      const s = S = { resolve, dead: false, was: (blobs || []).length, off: [], urls: new Set(), canvases: new Set(), i: 0, mode: 'view', seq: 0, chain: Promise.resolve(), name: name || '',
+        pages: Array.from(blobs || []).map((blob, n) => ({ blob, n, look: 'color', rot: 0, corners: null, auto: true, sure: true, thumb: null })) };
+      if (old && Array.isArray(old.pages) && old.pages.length && old.pages.every((p) => s.pages[p.n])) { s.pages = old.pages.map((p) => ({ ...s.pages[p.n], ...p })); }
       build(s);
       if (!s.pages.length) { finish(s, null); return; }
       select(s, 0).then(() => background(s)).catch(quiet);
@@ -1242,7 +1243,13 @@ const Scan = (() => {
     }
   }
 
-  return { open, close, detect, makePdf,
+  /* 하던 스캔(바꾼 것이 없으면 null): 쪽 차례·색·방향·손으로 맞춘 모서리 */
+  const state = () => {
+    if (!S || S.dead || !S.pages.length) return null;
+    const ps = S.pages.map(({ n, look, rot, corners, auto, sure, found }) => ({ n, look, rot, corners, auto, sure, found }));
+    return ps.length !== S.was || ps.some((p, i) => p.n !== i || p.look !== 'color' || p.rot || (p.corners && !p.auto && p.found !== false)) ? { pages: ps } : null;
+  };
+  return { open, close, state, detect, makePdf,
     // 시험용: 화면 없이 펴기·색 바꾸기를 재어 볼 때 쓴다
     _test: { render, flatten, makeMaps, applyLook, aspect, outSize, prevSize } };
 })();

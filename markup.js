@@ -687,8 +687,9 @@ const Markup = (() => {
 
   function open(opt) {
     close();
+    let old = opt.state && Array.isArray(opt.state.list) ? opt.state : null;   // 하다 만 그림을 잇는다
     return new Promise((resolve, reject) => {
-      const me = S = { resolve, blob: opt.blob, ptr: new Map(), hist: [[]], hi: 0, ids: 0, work: null, live: null, skip: 0, sel: 0, tool: 'pen', penId: null,
+      const me = S = { resolve, blob: opt.blob, ptr: new Map(), hist: old ? [[], old.list] : [[]], hi: old ? 1 : 0, ids: old ? Math.max(0, ...old.list.map(i => +i.id || 0)) : 0, work: null, live: null, skip: 0, sel: 0, tool: 'pen', penId: null,
         wid: { pen: 40, hl: 45, shape: 40, hide: 45 }, color: { pen: '#ff3b30', hl: '#ffd60a', shape: '#ff3b30', text: '#ffffff' }, textBg: false, shape: 'arrow', hide: 'mosaic', hideMode: 'brush', view: null, fit: 1, sw: 0, sh: 0, dpr: 1, dirty: true };
       (async () => {
         build();
@@ -699,6 +700,7 @@ const Markup = (() => {
           const over = Math.sqrt(MAXPX / (w * h)); if (over < 1) { w = Math.floor(w * over); h = Math.floor(h * over); }
           const k = Math.min(1, PREV / Math.max(w, h));
           me.w = w; me.h = h; me.G = Math.sqrt(w * h);
+          if (old && (old.w !== w || old.h !== h)) { me.hist = [[]]; me.hi = 0; }
           me.prev = canvas(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
           const c = ctxOf(me.prev); c.fillStyle = '#fff'; c.fillRect(0, 0, me.prev.width, me.prev.height); c.imageSmoothingQuality = 'high'; c.drawImage(img, 0, 0, me.prev.width, me.prev.height);
         } finally { img.src = ''; }
@@ -708,5 +710,6 @@ const Markup = (() => {
     });
   }
 
-  return { open, close };
+  const state = () => S && S.w && items().length ? { w: S.w, h: S.h, list: items() } : null;
+  return { open, close, state };
 })();

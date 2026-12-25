@@ -131,15 +131,23 @@ const Store = (() => {
     await put('kv', 'header', h);
   }
   /* 가짜 앨범 열쇠를 돌려준다. 이미 있으면 같은 열쇠에 암호만 바꿔 사진을 잃지 않게 한다. */
+  /* 쓸 열쇠를 먼저 정한다. 부르는 쪽이 이것을 저장한 다음에 setDecoy 를 부른다. 그래야 도중에 꺼져도 열쇠를 잃지 않는다.
+     열쇠를 잃은 적이 있어도(v28 까지의 문제) 예전 가짜 암호를 그대로 누르면 그 칸에서 열쇠를 되찾는다. */
+  async function decoyKey(realPass, decoyPass, oldRawB64) {
+    const h = await header();
+    const s = await openSlot(realPass, h);
+    if (!s || !s.real) throw new Error('지금 암호가 맞지 않습니다');
+    const d = await openSlot(decoyPass, h);
+    if (d && d.real) throw new Error('다른 암호를 써 주세요');
+    return d ? b64(d.raw) : oldRawB64 || b64(rnd(32));
+  }
   async function setDecoy(realPass, decoyPass, oldRawB64) {
     const h = await header();
     const s = await openSlot(realPass, h);
     if (!s || !s.real) throw new Error('지금 암호가 맞지 않습니다');
-    if (await openSlot(decoyPass, h)) throw new Error('다른 암호를 써 주세요');
-    const raw = oldRawB64 ? unb64(oldRawB64) : rnd(32);
+    const raw = unb64(oldRawB64);
     h.slots[1 - s.slot] = await seal(decoyPass, h, 0, raw);
     await put('kv', 'header', h);
-    return b64(raw);
   }
 
   /* ---------- 항목 ---------- */
@@ -273,6 +281,14 @@ const Store = (() => {
     if (!buf) return null;
     try { return JSON.parse(td.decode(await dec(key, buf, 'draft'))); } catch { return null; }
   }
+  /* 하다 만 편집·그림. 쓰다 만 글과 같은 방식으로 암호화해서 둔다. */
+  const putWork = async (key, w) => put('kv', 'work', await enc(key, te.encode(JSON.stringify(w)), 'work'));
+  async function getWork(key) {
+    const buf = await get('kv', 'work');
+    if (!buf) return null;
+    try { return JSON.parse(td.decode(await dec(key, buf, 'work'))); } catch { return null; }
+  }
+  const clearWork = () => tx(['kv'], 'readwrite', t => { t.objectStore('kv').delete('work'); });
   const clearDraft = () => tx(['kv'], 'readwrite', t => { t.objectStore('kv').delete('draft'); });
   /* 녹화처럼 조금씩 들어오는 것을 받는 대로 저장한다. 1MB가 찰 때마다 목록 정보도 고쳐 써서,
      중간에 끊겨도 그때까지 찍힌 부분은 남는다. */
@@ -341,7 +357,7 @@ const Store = (() => {
   function planBackup(items, limit) {
     const parts = [[]]; let size = 0;
     for (const it of items) {
-      parts[parts.length - 1].push({ id: it.id, meta: true, n: it.chunks || 0, thin: !!it.thin });
+      parts[parts.length - 1].push({ id: it.id, meta: true, n: it.chunks || 0, thin: !!it.thin, look: !!it.look, cfg: !!it.cfg });
       if (it.thin) continue;   // 전에 백업한 것: 정보만 넣는다
       for (let i = 0; i < (it.chunks || 0); i++) {
         if (size + CHUNK > limit) { parts.push([]); size = 0; }
@@ -368,8 +384,8 @@ const Store = (() => {
       if (stopped()) throw new DOMException('중단', 'AbortError');
       const r = plan[p];
       if (r.meta) {
-        const m = await get('items', r.id), th = r.thin ? null : await get('thumbs', r.id);
-        if (m) add({ s: 'items', k: r.id, n: r.n }, m); else missing.add(r.id);
+        const m = await get('items', r.id), th = r.thin && !r.look ? null : await get('thumbs', r.id);
+        if (m) add({ s: 'items', k: r.id, n: r.n, ...(r.cfg ? { c: 1 } : {}) }, m); else missing.add(r.id);
         if (m && th) add({ s: 'thumbs', k: r.id }, th);
       } else {
         const c = await get('chunks', [r.id, r.i]);
@@ -397,7 +413,8 @@ const Store = (() => {
       header: { v: j.v, id: j.id, salt: unb64(j.salt), iter: j.iter, slots: j.slots.map(s => unb64(s).buffer) }
     };
   }
-  /* 돌려주는 값: { ok: 되살린 수, bad: 조각이 모자라 뺀 수 } */
+  /* 돌려주는 값: { ok: 되살린 수, bad: 조각이 모자라 뺀 수, light: ok 가운데 원본 조각이 없는 것(메모·설정), cfg: 그 가운데 설정으로 표시된 수, marked: 설정 표시가 있는 백업인지 } */
+  /* 설정에는 v29 부터 표시(c)를 달아 둔다 */
   async function restore(files, onProgress = () => {}) {
     const heads = [];
     for (const f of files) heads.push(await readBackupHeader(f));
@@ -410,7 +427,7 @@ const Store = (() => {
     const existing = new Set(await keys('items'));
     const haveChunk = new Set((await keys('chunks')).map(k => k[0] + ':' + k[1])), haveThumb = new Set(await keys('thumbs'));
     const total = files.reduce((a, f) => a + f.size, 0);
-    const want = new Map(), metas = new Map(), touched = new Set(), filled = new Set();
+    const cfgs = new Set(), want = new Map(), metas = new Map(), touched = new Set(), filled = new Set();
     let done = 0;
     try {
       for (let x = 0; x < files.length; x++) {
@@ -427,7 +444,7 @@ const Store = (() => {
           const old = existing.has(id), data = async () => (await bytes(at + 8 + jl, dl)).buffer;
           writing.add(id);
           if (!old) touched.add(id);
-          if (info.s === 'items') { want.set(id, info.n); if (!old) metas.set(id, await data()); }
+          if (info.s === 'items') { if (info.c) cfgs.add(id); want.set(id, info.n); if (!old) metas.set(id, await data()); }
           else if (info.s === 'thumbs') { if (!haveThumb.has(id)) await put('thumbs', id, await data()); }
           else if (!haveChunk.has(info.k[0] + ':' + info.k[1])) { await put('chunks', info.k, await data()); if (old) filled.add(id); }
           at += 8 + jl + dl; count++;
@@ -441,21 +458,21 @@ const Store = (() => {
       writing.clear();
       throw e;
     }
-    let ok = 0, bad = 0, fixed = 0;
+    let ok = 0, bad = 0, fixed = 0, light = 0, cfg = 0;
     try {
       for (const id of touched) {
-        if (metas.has(id) && want.get(id) === await countChunks(id)) { await put('items', id, metas.get(id)); ok++; }
+        if (metas.has(id) && want.get(id) === await countChunks(id)) { await put('items', id, metas.get(id)); ok++; if (!want.get(id)) light++; if (cfgs.has(id)) cfg++; }
         else { await removeItem(id); bad++; }
       }
       for (const id of filled) if (want.get(id) === await countChunks(id)) fixed++;
       if (!cur) await put('kv', 'header', heads[heads.length - 1].header);   // 가장 나중 백업의 암호
     } finally { writing.clear(); }
-    return { ok, bad, fixed };
+    return { ok, bad, fixed, light, cfg, marked: cfgs.size > 0 };
   }
 
   return {
-    CHUNK, MIN_PASS, header, create, unlock, changePass, setDecoy, list, putMeta, updateMeta, getMeta, putThumb, getThumb,
+    CHUNK, MIN_PASS, header, create, unlock, changePass, decoyKey, setDecoy, list, putMeta, updateMeta, getMeta, putThumb, getThumb,
     addFile, writer, getChunk, readBlob, removeItem, sweep, planBackup, makeBackup, restore, newId, get, keys,
-    sameAs, verify, countChunks, putRun, getRun, clearRun, putDraft, getDraft, clearDraft, busy: () => writing.size > 0
+    sameAs, verify, countChunks, putRun, getRun, clearRun, putDraft, getDraft, clearDraft, putWork, getWork, clearWork, busy: () => writing.size > 0
   };
 })();

@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v28';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v29';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -40,7 +40,7 @@
   function show(name) { for (const id of ['calc', 'setup', 'album']) $(id).hidden = id !== name; }
 
   /* ================= 계산기 ================= */
-  const C = { cur: '0', acc: null, op: null, fresh: true, seq: '', ask: null };
+  const C = { cur: '0', st: [], fresh: true, has: false, seq: '', ask: null };
   const SEQ = { '÷': '/', '×': '*', '−': '-', '±': 'n' };
   const PRETTY = { '/': '÷', '*': '×', '-': '−', 'n': '±' };
   const ROWS = [['AC', '±', '%', '÷'], ['7', '8', '9', '×'], ['4', '5', '6', '−'], ['1', '2', '3', '+'], ['0', '.', '=']];
@@ -55,32 +55,44 @@
     return s.includes('e') || s.replace(/\D/g, '').length > 10 ? n.toExponential(4) : s;
   }
   const calcOp = (a, b, op) => op === '+' ? a + b : op === '−' ? a - b : op === '×' ? a * b : b === 0 ? NaN : a / b;
-  function resetCalc() { C.cur = '0'; C.acc = null; C.op = null; C.fresh = true; C.seq = ''; draw(); }
+  /* 계산: C.st 에 [수, 연산, 수, 연산 …]을 쌓는다. 곱셈·나눗셈을 먼저 하고 덧셈·뺄셈은 나중에 한다. C.has: 지금 수를 새로 넣었는지 */
+  const isMul = op => op === '×' || op === '÷';
+  function squash(all) {   // 뒤에서부터 계산해 하나로 줄인다. all 이 아니면 곱셈·나눗셈까지만
+    const t = C.st;
+    while (t.length >= 3 && (all || isMul(t[t.length - 2]))) {
+      const b = t.pop(), op = t.pop(), a = t.pop();
+      t.push(calcOp(a, b, op));
+    }
+  }
+  function resetCalc() { C.cur = '0'; C.st = []; C.fresh = true; C.has = false; C.seq = ''; draw(); }
   function press(k) {
     if (k === 'AC') return resetCalc();
     if (k === '=') {
-      if (C.op !== null) { C.acc = calcOp(C.acc, num(), C.op); C.cur = fmt(C.acc); C.op = null; }
-      C.fresh = true;
+      if (C.st.length) { C.st.push(num()); squash(true); C.cur = fmt(C.st[0]); C.st = []; }
+      C.fresh = true; C.has = false;
       const code = C.seq; C.seq = '';
       draw();
       return onCode(code);
     }
     if (C.seq.length < 64) C.seq += SEQ[k] || k;
-    if (C.cur === '오류') { C.cur = '0'; C.acc = null; C.op = null; C.fresh = true; }
+    if (C.cur === '오류') { C.cur = '0'; C.st = []; C.fresh = true; C.has = false; }
     if (/^\d$/.test(k)) {
       if (C.fresh) { C.cur = k; C.fresh = false; }
       else if (C.cur.replace(/\D/g, '').length < 9) C.cur = C.cur === '0' ? k : C.cur === '-0' ? '-' + k : C.cur + k;
+      C.has = true;
     } else if (k === '.') {
       if (C.fresh) { C.cur = '0.'; C.fresh = false; }
       else if (!C.cur.includes('.')) C.cur += '.';
+      C.has = true;
     } else if (k === '±') {
-      C.cur = C.cur.startsWith('-') ? C.cur.slice(1) : '-' + C.cur;
+      C.cur = C.cur.startsWith('-') ? C.cur.slice(1) : '-' + C.cur; C.has = true;
     } else if (k === '%') {
-      C.cur = fmt(num() / 100); C.fresh = true;
+      C.cur = fmt(num() / 100); C.fresh = true; C.has = true;
     } else {
-      if (C.op !== null && !C.fresh) { C.acc = calcOp(C.acc, num(), C.op); C.cur = fmt(C.acc); }
-      else C.acc = num();
-      C.op = k; C.fresh = true;
+      if (C.st.length && !C.has) C.st.pop();   // 연산을 잇달아 누르면 나중 것으로 바꾼다
+      else C.st.push(num());
+      squash(!isMul(k));
+      C.cur = fmt(C.st[C.st.length - 1]); C.st.push(k); C.fresh = true; C.has = false;
     }
     draw();
   }
@@ -132,12 +144,15 @@
   }
 
   /* ================= 열기 · 잠그기 ================= */
+  let left = 0;     // 앱을 나간 횟수
+  let waiting = null;
+  let notice = null;   // 잠긴 뒤에 끝난 일. 다음에 같은 보관함을 열 때 알린다 { real, text }
   async function tryUnlock(code) {
-    if (unlocking) return;
-    unlocking = true;
-    try { const s = await Store.unlock(code); if (s && !S) await enter(s); }
+    if (unlocking) { waiting = { code, left }; return; }   // 앞의 계산을 확인하는 중에 친 암호가 무시되지 않게 기억했다가 이어서 본다
+    unlocking = true; const n = left;
+    try { const s = await Store.unlock(code); if (s && !S && left === n && !document.hidden) await enter(s); }   // 암호를 확인하는 사이에 나갔으면 열지 않는다
     catch { if (S && $('album').hidden) S = null; /* 틀리거나 저장소를 못 읽으면 계산기로 남는다. 다시 누르면 다시 해 본다 */ }
-    finally { unlocking = false; }
+    finally { unlocking = false; const w = waiting; waiting = null; if (w && w.left === left && !S && !C.ask && !document.hidden) tryUnlock(w.code); }
   }
   /* first: 처음 만든 직후(안내 창을 먼저 보여 준다). 그 밖에는 아이폰 카메라처럼 카메라가 먼저 나온다(설정에서 바꿀 수 있음).
      알릴 것이나 이어 쓸 글이 있으면 그것이 먼저라 카메라는 열지 않는다. */
@@ -157,21 +172,23 @@
     if (camFirst) camCover();   // 목록이 번쩍 보였다 바뀌지 않게 카메라 화면으로 먼저 덮는다
     resetCalc(); show('album'); render();
     if (fixed) toast(`${fixed}개를 사진·영상으로 바로잡았습니다`);
+    if (notice && notice.real === me.real) { toast(notice.text); notice = null; }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     if (me.unread) await dlg({
       title: `${me.unread}개를 읽지 못했습니다`, cancel: null,
       text: '지워진 것이 아니라, 아이폰 저장소가 지금 읽히지 않는 것일 수 있습니다. 앱을 완전히 닫았다 다시 열어 주세요. 그 전에는 새로 넣거나 지우지 않는 것이 좋습니다.'
     });
     if (S !== me) return;
-    const run = await Store.getRun(me.key).catch(() => null), draft = await Store.getDraft(me.key).catch(() => null);
+    const run = await Store.getRun(me.key).catch(() => null), draft = await Store.getDraft(me.key).catch(() => null), half = await Store.getWork(me.key).catch(() => null);
     if (S !== me) return;
-    if (camFirst) { if (run || draft) closeCam(); else { openCam(true); return; } }   // 기다리지 않는다: 카메라가 켜지는 동안 잠갔다가 바로 다시 비번을 칠 수 있게
+    if (camFirst) { if (run || draft || half) closeCam(); else { openCam(true); return; } }   // 기다리지 않는다: 카메라가 켜지는 동안 잠갔다가 바로 다시 비번을 칠 수 있게
     if (run) await importReport(me, run);   // 지난번 가져오기 결과를 아직 못 보여 줬으면 지금 보여 준다
     if (dropped && S === me) {
       const n = dropped; dropped = 0;
       await dlg({ title: '아까 고른 것은 안 들어갔습니다', text: `고르는 사이에 보관함이 잠겨서 ${n}개를 하나도 넣지 못했습니다. 다시 골라 주세요.`, cancel: null });
     }
     if (S === me) await offerDraft(me);
+    if (S === me && half && !tooling) await offerWork(me, half);
   }
   async function reload(me) {
     const all = await Store.list(me.key);
@@ -189,6 +206,7 @@
   function lock() {
     if (job) job.stop = true;
     if (cam.burst) { cam.burst.hurry(); mark(false); }   // 합치던 사진은 지금까지 된 것으로 바로 저장한다
+    keepWork(S);
     for (const m of tools()) m.close();
     keepDraft(S);
     if (S) for (const u of S.urls.values()) URL.revokeObjectURL(u);
@@ -206,7 +224,7 @@
     maybeReload();
   }
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { awayAt = Date.now(); if (!picker) lock(); }
+    if (document.hidden) { left++; awayAt = Date.now(); if (!picker) lock(); }
     // 고르는 창·공유 창을 띄운 채 5분 넘게 나갔다 오면 잠근다(전에는 몇 시간 뒤에 와도 열려 있었다).
     // 막 고른 것이 넘어오는 중일 수 있어 3초 기다려 본다. 찍던 사진·영상은 잃지 않게 기본 카메라는 뺀다.
     else if (S && picker && !shooting && !cam.opening && Date.now() - awayAt > 300000) {
@@ -239,7 +257,7 @@
     addEventListener('focus', () => cover(false));
     veil.onclick = () => cover(false);
   }
-  addEventListener('pagehide', lock);
+  addEventListener('pagehide', () => { left++; lock(); });
   const idleMs = () => ((S && S.cfg.idle) || 3) * 60000;
   for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchmove']) {
     addEventListener(ev, () => { lastTouch = Date.now(); if (ev === 'pointerdown') picker = false; }, { passive: true, capture: true });
@@ -544,6 +562,10 @@
         if (!r || S !== me) return;
         const name = r.n.trim().slice(0, 40);
         if (!name || name === old) return;
+        if (folders().includes(name)) {
+          const n = me.items.filter(i => i.folder === old).length, m = me.items.filter(i => i.folder === name).length;
+          if (!await dlg({ title: `"${name}" 앨범이 이미 있습니다`, text: `두 앨범을 하나로 합칠까요? "${old}"의 ${n}개가 "${name}"의 ${m}개와 섞입니다. 합치면 다시 저절로 나눌 수 없습니다.`, ok: '합치기', cancel: '그만두기' }) || S !== me) return;
+        }
         me.cfg.albums = [...new Set([...(me.cfg.albums || []).filter(a => a !== old), name])]; await saveCfg(me);
         for (const it of me.items) if (it.folder === old) { it.folder = name; await saveMeta(it, me); }
         if (S !== me) return;
@@ -797,7 +819,7 @@
   /* 고른 사진·영상을 한꺼번에 풀어서 아이폰 공유 창으로 넘긴다. 공유 창에서 "이미지 저장"을 누르면 사진첩에 들어간다.
      푸는 데 시간이 걸리면 공유 창이 막히므로(누른 직후에만 열 수 있음), 다 푼 다음 단추를 한 번 더 누르게 한다. */
   const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/heic': 'heic', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' };
-  const fileName = it => { const n = it.name || ('calc-' + it.id.slice(0, 8)); return /\.\w{2,5}$/.test(n) ? n : n + '.' + (EXT[it.type] || 'bin'); };
+  const fileName = it => { if (it.fix) return (it.name || 'calc-' + it.id.slice(0, 8)).replace(/\.\w{2,5}$/, '') + '.jpg'; const n = it.name || ('calc-' + it.id.slice(0, 8)); return /\.\w{2,5}$/.test(n) ? n : n + '.' + (EXT[it.type] || 'bin'); };
   $('selSave').onclick = () => {
     if (!view.sel || !view.sel.size || job || !S) return;
     const its = S.items.filter(it => view.sel.has(it.id) && (it.kind === 'image' || it.kind === 'video'));
@@ -815,8 +837,8 @@
       try {
         for (let n = 0; n < its.length && !j.stop; n++) {
           setProg(`${its.length}개 중 ${n + 1}번째를 꺼내는 중`, 0);
-          const b = await Store.readBlob(me.key, its[n].id, its[n], p => setProg(null, p), () => j.stop);
-          out.push(new File([b], fileName(its[n]), { type: its[n].type || b.type }));
+          const b = await readOut(me, its[n], p => setProg(null, p), () => j.stop);
+          out.push(new File([b], fileName(its[n]), { type: its[n].fix ? b.type : its[n].type || b.type }));
         }
         if (!j.stop) files = out;
       } catch { /* 그만두었거나 못 읽음 */ }
@@ -992,7 +1014,7 @@
     const me = S, folder = view.folder || '';
     const run = { at: Date.now(), lib: !!fromLibrary, f: files.map(f => [f.name || '', f.size]), st: files.map(() => '.'), why: {}, cur: -1, end: '', awake: true };
     const save = () => Store.putRun(me.key, run).catch(() => {});
-    const same = new Map();
+    const same = new Map(), twins = new Set();   // twins: 이미 있지만 지금 연 앨범에는 없는 것
     for (const it of me.items) { const k = fileKey(it.name, it.size); if (it.chunks) same.set(k, [...(same.get(k) || []), it]); }
     await save();
     await withJob(async j => {
@@ -1003,9 +1025,9 @@
         setProg(`${files.length}개 중 ${n + 1}번째를 넣는 중` + (j.awake ? '' : '\n화면이 꺼지면 멈춥니다. 가끔 화면을 만져 주세요.'), 0);
         const beat = { at: Date.now(), stuck: false };
         try {
-          let twin = false;   // 이름·크기가 같아도 내용까지 같을 때만 건너뛴다
-          for (const it of same.get(k) || []) if (await untilStuck(Store.sameAs(me.key, it, f), j, beat, 45000)) { twin = true; break; }
-          if (twin) { run.st[n] = 'd'; files[n] = null; await save(); continue; }
+          let twin = null;   // 이름·크기가 같아도 내용까지 같을 때만 건너뛴다
+          for (const it of same.get(k) || []) if (await untilStuck(Store.sameAs(me.key, it, f), j, beat, 45000)) { twin = it; break; }
+          if (twin) { if (folder && (twin.folder || '') !== folder) twins.add(twin); run.st[n] = 'd'; files[n] = null; await save(); continue; }
           const kind = kindOf(f);
           // 아이폰이 사진을 아주 많이 넘길 때 100바이트 남짓한 빈 껍데기를 섞어 주는 일이 있다. 그림으로 안 열리면 넣지 않는다.
           if (kind === 'video' ? f.size < 1024 : kind === 'image' && f.size < 1024 && !await thumbImage(f).catch(() => null)) throw Object.assign(new Error(), { name: 'EmptyFile' });
@@ -1034,6 +1056,14 @@
       await save();
     });
     if (S === me) { render(); await importReport(me, run); }
+    if (S !== me || !twins.size) return;
+    const from = [...new Set([...twins].map(i => i.folder).filter(Boolean))];
+    if (!await dlg({ title: `이미 있던 ${twins.size}개도 "${folder}" 앨범에 넣을까요?`, ok: '넣기', cancel: '그대로 두기',
+      text: '보관함에 이미 있어서 새로 넣지 않은 사진입니다. 사진은 한 벌만 두고 앨범만 정합니다.' + (from.length ? `\n\n한 사진은 앨범 하나에만 들어갑니다. 지금 있는 앨범(${from.join(', ')})에서는 빠집니다.` : '') }) || S !== me) return;
+    let k = 0;
+    try { for (const it of twins) { await saveMeta({ ...it, folder }, me); it.folder = folder; k++; } } catch { /* 아래에서 알린다 */ }
+    if (S !== me) return;
+    render(); toast(k < twins.size ? `${twins.size}개 중 ${k}개만 넣었습니다. 다시 해 주세요` : `${k}개를 "${folder}" 앨범에 넣었습니다`);
   }
   /* 막 저장한 원본의 작은 그림. 실패해도 원본은 이미 안전하다. */
   async function firstThumb(me, it, f) {
@@ -1953,6 +1983,7 @@
     if (!V) return;
     for (const v of $('stage').querySelectorAll('video')) { v.pause(); v.removeAttribute('src'); v.load(); }
     if (V.gif) { V.gif.stop(); V.gif = null; }
+    if (V.fixed) { V.fixed.width = V.fixed.height = 0; V.fixed = null; }
     V.raw = null; $('gifSet').hidden = true; $('gifSet').replaceChildren();
     if (V.url) { URL.revokeObjectURL(V.url); V.url = null; }
     if (!keep) $('stage').replaceChildren();
@@ -2034,7 +2065,7 @@
     const stale = () => S !== me || V !== v || v.tok !== tok;
     freeView(true); v.z = 1; v.x = v.y = 0; v.done = null;
     vHeadText(v, it);
-    $('vPip').hidden = !(isPic(it) && canPip()); $('vGif').hidden = !isGif(it); $('vFav').classList.toggle('on', !!it.fav);
+    $('vPip').hidden = !(isPic(it) && canPip()); $('vGif').hidden = !isGif(it); $('vFav').classList.toggle('on', !!it.fav); $('vFix').classList.toggle('on', !!it.fix); $('vFix').disabled = !canFix(it);
     $('vMemo').textContent = it.kind === 'note' ? '' : (it.memo || '');
     drawStrip();
     const vw = $('viewer');
@@ -2060,6 +2091,19 @@
       let u = await whole('여는 중');
       if (!u) { if (v.play && !stale()) playNext(v, tok, 2000); return; }
       if (isGif(it)) v.raw = got;
+      if (it.fix && canFix(it)) {   // 딸깍 보정한 사진: 원본을 읽어 그 자리에서 보정해 보여 준다
+        const t = setTimeout(() => { if (!stale()) say('보정하는 중'); }, 500);
+        const cv = await fixedCanvas(got, it.fix).catch(() => null);
+        clearTimeout(t);
+        if (stale()) { if (cv) cv.width = cv.height = 0; return; }
+        if (cv) {
+          hush(); URL.revokeObjectURL(u); v.url = null;
+          v.fixed = cv; cv.className = 'full'; cv.naturalWidth = cv.width; cv.naturalHeight = cv.height; cv.style.opacity = 1;
+          cur.append(cv); if (ph) ph.style.visibility = 'hidden';
+          return applyZoom(false);
+        }
+        toast('보정을 못 해서 원래 사진을 보여 줍니다');
+      }
       if (isGif(it) && it.gp) {   // 속도·구간을 정해 둔 GIF
         const bytes = new Uint8Array(await got.arrayBuffer());
         if (stale()) return;
@@ -2293,7 +2337,84 @@
     if (go) editMemo(it);
   }
   $('vClose').onclick = shutViewer;
-  $('vInfo').onclick = () => { settle(); if (V) showInfo(V.list[V.i]); };
+
+  /* ================= 딸깍 보정 =================
+     원본은 고치지 않고, 새 사진도 만들지 않는다. 보정값(it.fix, 100바이트쯤)만 사진 정보에 적어 두고 볼 때·꺼낼 때 그 값으로 그린다.
+     그래서 저장 공간을 거의 안 쓰고, 값만 지우면 언제든 원래대로 돌아온다. 목록의 작은 그림만 새로 바꿔 놓는다. */
+  const canFix = it => it.kind === 'image' && !isGif(it) && typeof Editor !== 'undefined';
+  const FIX_MAX = 16700000;   // 아이폰 캔버스가 버티는 크기
+  async function drawOf(blob, area, side = Infinity) {
+    const u = URL.createObjectURL(blob), img = new Image();
+    try {
+      img.src = u; await img.decode();
+      const W = img.naturalWidth, H = img.naturalHeight, k = Math.min(1, Math.sqrt(area / (W * H)), side / Math.max(W, H));
+      const c = document.createElement('canvas'); c.width = Math.max(1, Math.floor(W * k)); c.height = Math.max(1, Math.floor(H * k));
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height);
+      return c;
+    } finally { img.removeAttribute('src'); URL.revokeObjectURL(u); }
+  }
+  async function fixedCanvas(blob, fix) {
+    const c = await drawOf(blob, FIX_MAX);
+    try { return await Editor.fix(c, fix); } catch (e) { c.width = c.height = 0; throw e; }
+  }
+  /* 밖으로 꺼내거나 다른 도구로 넘길 때 쓰는 내용. 보정한 사진이면 보정된 모습의 JPEG. */
+  async function readOut(me, it, onProgress, stopped) {
+    const b = await Store.readBlob(me.key, it.id, it, onProgress, stopped);
+    if (!it.fix || !canFix(it)) return b;
+    const c = await fixedCanvas(b, it.fix);
+    try { const out = await new Promise(r => c.toBlob(r, 'image/jpeg', .94)); if (!out) throw new Error('그림을 만들지 못함'); return out; }
+    finally { c.width = c.height = 0; }
+  }
+  /* on: 보정하기, 아니면 되돌리기. 작은 크기로만 계산해서 빠르고 메모리를 적게 쓴다. */
+  async function setFix(me, it, on, stopped = () => false) {
+    const blob = await Store.readBlob(me.key, it.id, it, () => {}, stopped), c = await drawOf(blob, FIX_MAX, 1080);
+    const old = it.fix;
+    try {
+      if (on) { it.fix = Editor.look(c); await Editor.fix(c, it.fix); } else delete it.fix;
+      const th = await shrink(c, c.width, c.height);
+      if (!await saveMeta(it, me)) throw new Error('지워진 사진');
+      if (th) await Store.putThumb(me.key, it.id, th).catch(() => {});
+      if (S !== me || !th) return;
+      const was = me.urls.get(it.id), u = URL.createObjectURL(new Blob([th], { type: 'image/jpeg' }));
+      me.urls.set(it.id, u);
+      for (const e of document.querySelectorAll(`[data-id="${it.id}"] img:not(.full)`)) e.src = u;
+      if (was) setTimeout(() => URL.revokeObjectURL(was), 1000);
+    } catch (e) { if (old) it.fix = old; else delete it.fix; throw e; }
+    finally { c.width = c.height = 0; }
+  }
+  const slight = f => Math.abs(f.ev || 0) * 2 + (f.sh || 0) * .6 + Math.abs(f.wu || 0) + Math.abs(f.wv || 0) < .16;
+  let fixing = false;
+  $('vFix').onclick = async () => {
+    settle();
+    const v = V, me = S;
+    if (!v || !me || job || fixing) return;
+    const it = v.list[v.i], on = !it.fix;
+    if (!canFix(it)) return;
+    fixing = true; $('vFix').classList.toggle('on', on);
+    try {
+      await setFix(me, it, on);
+      if (S !== me) return;
+      toast(!on ? '원래 사진으로 되돌렸습니다' : slight(it.fix) ? '이미 잘 나온 사진이라 조금만 바꿨습니다' : '보정했습니다. 한 번 더 누르면 원래대로 돌아갑니다');
+    } catch { if (S === me) toast('보정하지 못했습니다. 다시 눌러 주세요'); }
+    finally { fixing = false; }
+    if (S === me && V === v && v.list[v.i] === it) { const z = [v.z, v.x, v.y]; showItem(); [v.z, v.x, v.y] = z; applyZoom(false); }   // 크게 보던 자리는 그대로 둔다
+  };
+  async function fixMany(ids, on) {
+    const me = S, want = new Set(ids), its = me.items.filter(i => want.has(i.id) && canFix(i) && !i.fix === on), skip = ids.length - me.items.filter(i => want.has(i.id) && canFix(i)).length;
+    if (!its.length) return toast(on ? '보정할 사진이 없습니다' : '되돌릴 사진이 없습니다');
+    let n = 0, bad = 0;
+    await withJob(async j => {
+      for (const it of its) {
+        if (j.stop || S !== me) break;
+        setProg(`${on ? '보정하는' : '되돌리는'} 중 ${n + bad + 1} / ${its.length}`, (n + bad) / its.length);
+        try { await setFix(me, it, on, () => j.stop); n++; } catch { if (!j.stop) bad++; }
+        await new Promise(r => setTimeout(r, 10));   // 다 쓴 메모리를 정리할 틈
+      }
+    });
+    if (S !== me) return;
+    view.sel = null; render();
+    toast(`${n}장을 ${on ? '보정' : '원래대로 되'}${on ? '했' : '돌렸'}습니다` + (bad ? ` · ${bad}장은 못 했습니다` : '') + (skip ? ` · 사진이 아닌 ${skip}개는 뺐습니다` : ''));
+  }
 
   /* ================= 숏폼(작은 창) =================
      영상은 통째로 풀어서(서비스워커·열쇠 없이도 나오게), 사진·GIF는 캔버스에 그려 "그 사진만 나오는 영상"으로 만들어
@@ -2423,7 +2544,7 @@
     if (old) old.pause();
     const blob = await withJob(j => {
       setProg('숏폼 준비 중', 0);
-      return Store.readBlob(me.key, it.id, it, p => setProg(null, p), () => j.stop).catch(() => null);
+      return readOut(me, it, p => setProg(null, p), () => j.stop).catch(() => null);
     });
     if (!blob || S !== me || V !== v0 || v0.list[v0.i] !== it) return;
     freeView();
@@ -2525,7 +2646,7 @@
     if (!V || !S) return;
     const it = V.list[V.i], acts = [];
     if (it.kind === 'note') acts.push(['고치기', () => editNote(it)]);
-    else acts.push(['설명 달기', () => editMemo(it)]);
+    else acts.push(['설명 달기', () => editMemo(it)], ['정보 보기', () => showInfo(it)]);
     if (it.kind !== 'note') acts.push(['파일로 꺼내기 (파일 앱 등에 저장)', () => exportItem(it)]);
     sheet('', acts);
   };
@@ -2544,7 +2665,28 @@
      원본은 절대 바꾸지 않는다. 결과는 새 사진(또는 PDF 파일)으로 원본 바로 옆에 넣는다. */
   const tools = () => [typeof Editor !== 'undefined' && Editor, typeof Scan !== 'undefined' && Scan, typeof Markup !== 'undefined' && Markup].filter(Boolean);
   const TOOL_MAX = 120 * 1048576;
-  async function runTool(tool, its, tag) {
+  /* 편집·그리기·스캔을 하다가 앱을 나가도 하던 것이 남게, 1.5초마다(그리고 잠글 때) 바뀐 것을 암호화해 적어 둔다. 사진은 넣지 않고 "무엇을 했는지"만 적는다. */
+  let tooling = null;   // { me, tool, tag, ids, last }
+  function keepWork(me) {
+    const t = tooling;
+    if (!t || t.me !== me || !t.tool.state) return;
+    let st = null; try { st = t.tool.state(); } catch { return; }
+    const j = st ? JSON.stringify(st) : '';
+    if (j === t.last) return;
+    t.last = j;
+    (st ? Store.putWork(me.key, { tag: t.tag, ids: t.ids, state: st }) : Store.clearWork()).catch(() => { t.last = null; });
+  }
+  setInterval(() => { if (S && tooling) keepWork(S); }, 1500);
+  async function offerWork(me, w) {
+    const its = (w.ids || []).map(id => me.items.find(x => x.id === id)), tool = { 편집: typeof Editor !== 'undefined' && Editor, 그림: typeof Markup !== 'undefined' && Markup, 스캔: typeof Scan !== 'undefined' && Scan }[w.tag];
+    if (!tool || !its.length || its.some(x => !x)) return Store.clearWork().catch(() => {});
+    const go = await dlg({ title: w.tag === '그림' ? '그리던 사진이 있습니다' : w.tag === '스캔' ? '하던 스캔이 있습니다' : '편집하던 사진이 있습니다', img: me.urls.get(its[0].id) || await thumbUrl(me, its[0].id),
+      text: '저장하기 전에 앱을 나가서 하던 것을 남겨 두었습니다. 원래 사진은 그대로 있습니다.', ok: '이어서 하기', cancel: '버리기' });
+    if (S !== me) return;
+    if (!go) return Store.clearWork().catch(() => {});
+    return runTool(tool, its, w.tag, w.state);
+  }
+  async function runTool(tool, its, tag, state) {
     if (!S || job || !its.length) return;
     const me = S, v = V, it0 = its[0], total = its.reduce((a, i) => a + (i.size || 0), 0);
     if (total > TOOL_MAX) return dlg({ title: '너무 큽니다', text: `한 번에 ${sizeText(TOOL_MAX)}까지 됩니다. 고른 것은 ${sizeText(total)}입니다. 나눠서 해 주세요.`, cancel: null });
@@ -2552,7 +2694,7 @@
     const blobs = await withJob(async j => {
       const out = [];
       setProg('사진을 여는 중', 0);
-      try { for (let n = 0; n < its.length; n++) out.push(await Store.readBlob(me.key, its[n].id, its[n], p => setProg(null, (n + p) / its.length), () => j.stop)); }
+      try { for (let n = 0; n < its.length; n++) out.push(await readOut(me, its[n], p => setProg(null, (n + p) / its.length), () => j.stop)); }
       catch { bad = !j.stop; return null; }
       return out;
     });
@@ -2561,10 +2703,12 @@
     if (v && V === v) { v.tok++; freeView(); v.pg = []; }   // 도구를 쓰는 동안 뒤의 큰 사진은 메모리에서 내린다
     const back = () => { if (V && V === v) showItem(); };
     let r = null;
-    try { r = tool === Scan ? await tool.open({ blobs, name: it0.name || '' }) : await tool.open({ blob: blobs[0], name: it0.name || '' }); }
-    catch { if (S === me) { back(); dlg({ title: '도구를 열 수 없습니다', text: '이 사진 형식은 고칠 수 없습니다.', cancel: null }); } return; }
-    if (S !== me) return;
-    if (!r) return back();
+    tooling = { me, tool, tag, ids: its.map(i => i.id), last: state ? JSON.stringify(state) : '' };
+    try { r = tool === Scan ? await tool.open({ blobs, name: it0.name || '', state }) : await tool.open({ blob: blobs[0], name: it0.name || '', state }); }
+    catch { tooling = null; Store.clearWork().catch(() => {}); if (S === me) { back(); dlg({ title: '도구를 열 수 없습니다', text: '이 사진 형식은 고칠 수 없습니다.', cancel: null }); } return; }
+    tooling = null;
+    if (S !== me) return;   // 잠겨서 닫혔다: 하던 것은 남겨 둔다
+    if (!r) { Store.clearWork().catch(() => {}); return back(); }
     const base = (it0.name || '사진').replace(/\.\w{2,5}$/, ''), pdf = r.kind === 'pdf', outs = pdf ? [r.blob] : r.blobs || [r.blob], made = [];
     const err = await withJob(async () => {
       try {
@@ -2582,6 +2726,7 @@
       return null;
     });
     me.items.sort((a, b) => b.added - a.added);
+    if (!err) await Store.clearWork().catch(() => {});
     if (S !== me) { if (made.length) lateSaved(); return; }
     if (made.length) view.sel = null;
     render();
@@ -2590,7 +2735,7 @@
       if (made.length && !pdf && at >= 0) { v.list = [...v.list.slice(0, at), ...made, ...v.list.slice(at)]; v.i = at; }
       showItem();
     }
-    if (err) return dlg({ title: '저장하지 못했습니다', cancel: null, text: err.name === 'QuotaExceededError' ? '아이폰 저장 공간이 부족합니다. 원본은 그대로 있습니다.' : '저장하는 중에 문제가 생겼습니다. 원본은 그대로 있습니다.' });
+    if (err) return dlg({ title: '저장하지 못했습니다', cancel: null, text: err.name === 'QuotaExceededError' ? '아이폰 저장 공간이 부족합니다. 원본은 그대로 있습니다. 하던 것도 남아 있어서 다음에 열 때 이어서 할 수 있습니다.' : '저장하는 중에 문제가 생겼습니다. 원본은 그대로 있습니다. 하던 것도 남아 있어서 다음에 열 때 이어서 할 수 있습니다.' });
     toast(pdf ? 'PDF 파일로 저장했습니다. "파일"에 있습니다' : tag === '그림' ? '새 사진으로 저장했습니다. 원본에는 가린 내용이 그대로 있습니다' : '새 사진으로 저장했습니다. 원본은 그대로 있습니다');
   }
   $('vEdit').onclick = () => {
@@ -2605,6 +2750,11 @@
     ]);
   };
   $('selScan').onclick = () => {
+    if (!view.sel || !view.sel.size || job || !S) return;
+    const ids = [...view.sel], any = S.items.some(i => view.sel.has(i.id) && i.fix);
+    sheet(`고른 ${ids.length}개를`, [['딸깍 보정 (원본은 그대로)', () => fixMany(ids, true)], ...(any ? [['보정 되돌리기', () => fixMany(ids, false)]] : []), ['문서 스캔 · PDF로 만들기', scanSel]]);
+  };
+  const scanSel = () => {
     if (!view.sel || !view.sel.size || job || !S) return;
     const its = S.items.filter(it => view.sel.has(it.id) && it.kind === 'image').reverse();   // 먼저 찍은 것이 1쪽
     if (!its.length) return dlg({ title: '사진을 골라 주세요', text: '문서 스캔은 사진만 됩니다.', cancel: null });
@@ -2683,11 +2833,11 @@
     if (job) return;
     const blob = await withJob(j => {
       setProg('꺼낼 준비를 하는 중', 0);
-      return Store.readBlob(me.key, it.id, it, p => setProg(null, p), () => j.stop).catch(() => null);
+      return readOut(me, it, p => setProg(null, p), () => j.stop).catch(() => null);
     });
     if (!blob || S !== me) return;
     const go = await dlg({ title: '꺼낼 준비가 되었습니다', text: '꺼낸 파일은 암호가 풀린 상태입니다. 저장한 곳에서는 누구나 볼 수 있습니다.', ok: '꺼내기' });
-    if (go) await save(blob, it.name || ('file-' + it.id.slice(0, 6)));
+    if (go) await save(blob, it.fix ? fileName(it) : it.name || ('file-' + it.id.slice(0, 6)));
   }
 
   /* ================= 설정 ================= */
@@ -2707,8 +2857,11 @@
     if (!old || S !== me) return;
     const nw = await askTwice('새 암호');
     if (!nw || S !== me) return;
-    try { await Store.changePass(old, nw, me); await dlg({ title: '암호를 바꿨습니다', cancel: null }); }
-    catch (e) { await dlg({ title: '바꾸지 못했습니다', text: e.message, cancel: null }); }
+    let err = null;
+    try { await Store.changePass(old, nw, me); } catch (e) { err = e; }
+    // 그 사이에 잠겼으면 계산기 위에 창을 띄우지 않고, 다음에 열 때 알린다
+    if (S !== me) { notice = { real: me.real, text: err ? '암호를 바꾸지 못했습니다. 예전 암호 그대로입니다' : '암호가 새것으로 바뀌었습니다' }; return; }
+    await dlg(err ? { title: '바꾸지 못했습니다', text: err.message, cancel: null } : { title: '암호를 바꿨습니다', cancel: null });
   }
   async function setDecoy() {
     const me = S;
@@ -2721,13 +2874,17 @@
     if (!real || S !== me) return;
     const fake = await askTwice('가짜 암호');
     if (!fake || S !== me) return;
+    let err = null;
     try {
       if (!me.real) throw new Error('지금 암호가 맞지 않습니다');
       if (me.unread) throw new Error('저장소를 다 읽지 못한 상태입니다. 앱을 완전히 닫았다 다시 연 뒤에 해 주세요.');
-      me.cfg.decoy = await Store.setDecoy(real, fake, me.cfg.decoy);
-      await saveCfg();
-      await dlg({ title: '가짜 암호를 정했습니다', cancel: null });
-    } catch (e) { await dlg({ title: '정하지 못했습니다', text: e.message, cancel: null }); }
+      // 열쇠를 먼저 저장하고 암호를 바꾼다. 순서가 반대면 도중에 나갔을 때 가짜 보관함 열쇠를 잃는다.
+      me.cfg.decoy = await Store.decoyKey(real, fake, me.cfg.decoy);
+      await saveCfg(me);
+      await Store.setDecoy(real, fake, me.cfg.decoy);
+    } catch (e) { err = e; }
+    if (S !== me) { notice = { real: me.real, text: err ? '가짜 암호를 정하지 못했습니다. 다시 해 주세요' : '가짜 암호가 정해졌습니다' }; return; }
+    await dlg(err ? { title: '정하지 못했습니다', text: err.message, cancel: null } : { title: '가짜 암호를 정했습니다', cancel: null });
   }
   function setFirst() {
     sheet('비번을 치면 무엇이 먼저 나올까요?', [['카메라', 'cam'], ['보관함', 'album']].map(([t, v]) => [t, async () => { S.cfg.first = v; await saveCfg(); toast(`다음부터 ${t}${v === 'cam' ? '가' : '이'} 먼저 나옵니다`); }]));
@@ -2776,8 +2933,8 @@
     if (job || !me) return;
     // 새로 넣은 것만 할 때도 모든 것의 정보(앨범·설명·메모)는 넣는다. 원본 조각만 새것 위주로 넣어서 작다.
     const fresh = new Set(unsaved().map(i => i.id)), had = onlyNew && me.cfg.bk ? me.cfg.bk.ids : [], kept = new Set(had);
-    const all = me.items.map(i => ({ id: i.id, chunks: i.chunks || 0, thin: onlyNew && !fresh.has(i.id) })).sort((a, b) => b.thin - a.thin);
-    if (me.cfgId) all.push({ id: me.cfgId, chunks: 0 });
+    const all = me.items.map(i => ({ id: i.id, chunks: i.chunks || 0, thin: onlyNew && !fresh.has(i.id), look: !!i.fix })).sort((a, b) => b.thin - a.thin);
+    if (me.cfgId) all.push({ id: me.cfgId, chunks: 0, cfg: true });
     if (!all.length) return dlg({ title: '백업할 것이 없습니다', cancel: null });
     const parts = Store.planBackup(all, 150 * Store.CHUNK);
     const day = (d => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`)(new Date());
@@ -2785,6 +2942,7 @@
       title: '백업 파일 만들기', ok: '시작',
       text: `파일 ${parts.length}개로 나뉩니다. 암호화된 그대로 들어 있어서 암호 없이는 열 수 없습니다.\n\n` +
         (onlyNew ? '전에 만든 백업 파일을 지우지 마세요. 되살릴 때는 전에 만든 것과 이번 것을 모두 한꺼번에 골라야 합니다.' : `되살릴 때는 ${parts.length}개를 한꺼번에 골라야 합니다.`) +
+        `\n\n휴지통 사진${me.trash.length ? ` ${me.trash.length}개` : ''}은 빠집니다.` +
         (me.real && me.cfg.decoy ? '\n\n가짜 보관함의 사진은 여기에 들어가지 않습니다.' : '')
     });
     if (!go || S !== me) return;
@@ -2813,7 +2971,7 @@
     }
     render();
     const names = me.items.filter(i => lost.has(i.id)).map(i => i.name || '(이름 없음)');
-    await dlg({ title: '백업을 마쳤습니다', cancel: null, text: `백업 파일 ${parts.length}개를 저장했습니다.` + (names.length ? `\n\n조각이 빠져서 백업되지 않은 것 ${names.length}개:\n${names.join('\n')}` : '') });
+    await dlg({ title: '백업을 마쳤습니다', cancel: null, text: `백업 파일 ${parts.length}개를 저장했습니다.\n\n컴퓨터에도 옮겨 두세요. 이 아이폰에만 있으면 아이폰을 잃어버렸을 때 되살릴 수 없습니다.` + (names.length ? `\n\n조각이 빠져서 백업되지 않은 것 ${names.length}개:\n${names.join('\n')}` : '') });
   }
   async function doRestore(files) {
     if (job) return;
@@ -2828,7 +2986,8 @@
     });
     if (S !== me) return;
     if (err) return dlg({ title: '되살리지 못했습니다', text: err.message, cancel: null });
-    const text = `${r.ok}개를 되살렸습니다.` + (r.fixed ? `\n빠진 조각을 채워서 고친 것: ${r.fixed}개` : '') + (r.bad ? `\n${r.bad}개는 조각이 모자라서 뺐습니다. 백업 파일을 전부 골랐는지 확인해 주세요.` : '');
+    // 설정은 세지 않는다. v28 까지 만든 백업에는 설정 표시가 없어서, 그때는 원본이 있는 것만 센다.
+    const text = (r.marked || !r.light ? `${r.ok - r.cfg}개를 되살렸습니다.` : `사진·영상·파일 ${r.ok - r.light}개를 되살렸습니다.\n(메모와 설정도 되살렸지만 세지 않았습니다)`) + (r.fixed ? `\n빠진 조각을 채워서 고친 것: ${r.fixed}개` : '') + (r.bad ? `\n${r.bad}개는 조각이 모자라서 뺐습니다. 백업 파일을 전부 골랐는지 확인해 주세요.` : '');
     if (me) { await reload(me); if (S === me) render(); return dlg({ title: '되살리기 끝', text, cancel: null }); }
     hasVault = true;
     await dlg({ title: '되살리기 끝', text: text + '\n\n이제 계산기가 나옵니다. 예전 암호를 누르고 = 를 누르세요.', cancel: null });
@@ -2891,10 +3050,14 @@
   $('sNew').onclick = async () => {
     const code = await askTwice('새 암호 정하기');
     if (!code) return;
+    const n = left;
     try {
       await Store.create(code);
       hasVault = true;
-      await enter(await Store.unlock(code), true);
+      const s = await Store.unlock(code);
+      if (left !== n || document.hidden) return show('calc');   // 만드는 사이에 나갔다
+      await enter(s, true);
+      if (!S) return;
       await dlg({
         title: '만들었습니다', cancel: null,
         text: '다음부터는 계산기가 먼저 나옵니다. 암호를 누르고 = 를 누르면 열립니다.\n\n다른 앱으로 나가거나 화면을 끄면 바로 잠깁니다.\n\n아이폰을 바꾸거나 이 아이콘을 지우면 안의 자료도 사라집니다. "설정 → 백업 파일 만들기"를 가끔 해 두세요.'
