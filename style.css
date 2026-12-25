@@ -221,6 +221,7 @@ progress { width: 100%; height: 10px; accent-color: #ff9f0a; }
 #viewer.opening #stage, #viewer.opening #vBg { opacity: 0 !important; }
 .pg { position: absolute; inset: 0; overflow: visible; }
 .pg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; -webkit-user-drag: none; pointer-events: none; }
+.pg.image img { object-position: 50% var(--low, 50%); }
 .pg .ph:not([src]) { visibility: hidden; }
 .pg .full { opacity: 0; }
 /* 영상은 위·아래 단추에 재생 막대가 가리지 않게 그 사이에 둔다 */
