@@ -244,27 +244,43 @@
   /* 작은 그림이 없는 사진·영상(긴 영상은 넣을 때 시간이 모자라 못 만들기도 한다)은 볼 때 한 번 만들어 저장한다. 하나씩 차례로. */
   let thumbQ = Promise.resolve();
   const thumbTried = new Set();
+  /* 2026-12-25: 열 때 영상 작은 그림을 저절로 만들다가(큰 영상을 통째로 메모리에 올림) 아이폰에서 앱이 거듭 죽었다.
+     그래서 저절로 만드는 것은 작은 사진(40MB 이하)만, 영상은 직접 재생할 때 그 화면에서 뜬다(saveThumbFromPlaying).
+     만들다가 앱이 죽은 적이 있으면(c2 표시가 남아 있으면) 이번에는 아예 만들지 않는다. */
+  let thumbSafe = true;
+  try { if (sessionStorage.getItem('c2')) { thumbSafe = false; sessionStorage.removeItem('c2'); } } catch { /* 없어도 된다 */ }
   function remakeThumb(me, id) {
     const it = me.items.find(x => x.id === id);
-    if (!it || (it.kind !== 'image' && it.kind !== 'video') || thumbTried.has(id)) return Promise.resolve(null);
+    if (!thumbSafe || !it || it.kind !== 'image' || it.size > 40 * 1048576 || thumbTried.has(id)) return Promise.resolve(null);
     thumbTried.add(id);
     const p = thumbQ.then(async () => {
       if (S !== me) return null;
       let r = null;
-      try {
-        if (it.kind === 'video' && navigator.serviceWorker && navigator.serviceWorker.controller) r = await thumbVideoUrl('./m/' + id, false, 15000);
-        else if (it.size <= 200 * 1048576) {
-          const b = await Store.readBlob(me.key, id, it);
-          r = it.kind === 'image' ? await thumbImage(b) : await thumbVideoUrl(URL.createObjectURL(b), true, 15000);
-        }
-      } catch { r = null; }
+      try { sessionStorage.setItem('c2', '1'); } catch { /* 없어도 된다 */ }
+      try { r = await thumbImage(await Store.readBlob(me.key, id, it)); } catch { r = null; }
+      try { sessionStorage.removeItem('c2'); } catch { /* 없어도 된다 */ }
       if (!r || !r.bytes || S !== me) return null;
       await Store.putThumb(me.key, id, r.bytes);
-      if (r.extra && !it.dur && r.extra.dur) { Object.assign(it, r.extra); await saveMeta(it, me); }
       return thumbUrl(me, id);
     });
     thumbQ = p.catch(() => null);
     return p;
+  }
+  /* 영상을 크게 보며 재생할 때, 작은 그림이 없으면 지금 화면을 떠서 저장한다(이미 재생 중이라 메모리를 더 쓰지 않는다). */
+  function saveThumbFromPlaying(me, it, vid) {
+    let tried = false;
+    vid.addEventListener('timeupdate', async () => {
+      if (tried || vid.currentTime < 0.5 || !vid.videoWidth || S !== me) return;
+      tried = true;
+      if (await Store.getThumb(me.key, it.id).catch(() => null)) return;
+      const bytes = await shrink(vid, vid.videoWidth, vid.videoHeight).catch(() => null);
+      if (!bytes || S !== me) return;
+      await Store.putThumb(me.key, it.id, bytes).catch(() => {});
+      if (!it.dur && isFinite(vid.duration)) { it.dur = vid.duration; it.w = vid.videoWidth; it.h = vid.videoHeight; saveMeta(it, me).catch(() => {}); }
+      const u = await thumbUrl(me, it.id);
+      const img = u && $('grid').querySelector(`.tile[data-id="${it.id}"] img`);
+      if (img) img.src = u;
+    });
   }
   /* 종류 없이 들어온 것(이름이 .MOV·.JPG 인데 "파일"로 분류된 것)을 사진·영상으로 바로잡는다. */
   async function repairItems(me) {
@@ -766,7 +782,7 @@
         let th = null, extra = {};
         try {
           // 아주 큰 영상은 지금 작은 그림을 만들지 않는다(메모리). 볼 때 따로 만든다.
-          const r = kind === 'image' ? await thumbImage(f) : kind === 'video' && f.size <= 300 * 1048576 ? await thumbVideo(f) : null;
+          const r = kind === 'image' ? await thumbImage(f) : kind === 'video' && f.size <= 150 * 1048576 ? await thumbVideo(f) : null;
           if (r) { th = r.bytes; extra = r.extra; }
         } catch { /* 작은 그림을 못 만들어도 넣기는 계속한다 */ }
         const type = f.type || (kind === 'video' ? 'video/quicktime' : kind === 'image' ? 'image/jpeg' : 'application/octet-stream');
@@ -1519,6 +1535,7 @@
       };
       if (navigator.serviceWorker && navigator.serviceWorker.controller) {
         vid.addEventListener('error', slow, { once: true });
+        saveThumbFromPlaying(me, it, vid);
         st.replaceChildren(vid); vid.src = './m/' + it.id;
       } else slow();
     } else if (it.kind === 'note') {
