@@ -118,6 +118,9 @@ button.pill.icon svg { width: 19px; height: 19px; }
 #selBar button { color: var(--acc); }
 #selBar button:disabled { opacity: .35; }
 #selDel { color: #ff453a !important; }
+#bPlay { position: absolute; left: 18px; bottom: calc(env(safe-area-inset-bottom) + 82px); height: 44px; z-index: 5; display: flex; align-items: center; gap: 6px;
+  padding: 0 18px 0 12px; border-radius: 22px; background: var(--acc); color: #fff; font-size: 15px; font-weight: 600; white-space: nowrap; box-shadow: 0 6px 20px rgba(0,0,0,.55); }
+#bPlay svg { width: 24px; height: 24px; }
 #bAdd { position: absolute; right: 18px; bottom: calc(env(safe-area-inset-bottom) + 76px); width: 56px; height: 56px; z-index: 5;
   display: grid; place-items: center; border-radius: 50%; background: var(--acc); color: #fff; box-shadow: 0 6px 20px rgba(0,0,0,.55); }
 #bAdd svg { width: 28px; height: 28px; stroke-width: 2.4; }
@@ -266,6 +269,7 @@ button.round { flex: none; display: grid; place-items: center; width: 38px; heig
   #albums { padding-left: calc(env(safe-area-inset-left) + 16px); padding-right: calc(env(safe-area-inset-right) + 16px); }
   #vHead { padding-left: calc(env(safe-area-inset-left) + 14px); padding-right: calc(env(safe-area-inset-right) + 14px); }
   #bAdd { right: calc(env(safe-area-inset-right) + 18px); }
+  #bPlay { left: calc(env(safe-area-inset-left) + 18px); }
   #jump { right: env(safe-area-inset-right); }
 }
 #camSet .hint { white-space: pre-wrap; }

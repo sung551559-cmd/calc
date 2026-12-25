@@ -3,7 +3,7 @@
    2) 긴 영상을 통째로 풀지 않고, 재생하는 부분의 조각만 풀어서 보내 준다.
    열쇠는 여기에 보관하지 않는다. 요청이 올 때마다 화면에 물어보고, 잠겨 있으면 거절당한다. */
 importScripts('./store.js');
-const VER = 'v25';
+const VER = 'v26';
 const FILES = ['./', './index.html', './style.css', './store.js', './main.js', './burst.js', './editor.js', './editor.css', './scan.js', './scan.css', './markup.js', './markup.css', './manifest.webmanifest',
   './icon-180.png', './icon-512.png'];
 
