@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v17';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v18';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -183,6 +183,7 @@
     if (job) job.stop = true;
     if (S) for (const u of S.urls.values()) URL.revokeObjectURL(u);
     S = null; view.sel = null;
+    for (const e of document.querySelectorAll('.fly')) e.remove();
     closeViewer(); closeSheet(); closeDlg(null); closeCam();
     $('prog').hidden = true;
     $('grid').replaceChildren(); $('albums').replaceChildren();
@@ -364,6 +365,7 @@
     for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.k === view.kind);
     for (const b of $('tabbar').children) b.classList.toggle('on', b.dataset.p === (view.page === 'folder' ? 'albums' : view.page));
     $('tabbar').hidden = sel;
+    setTimeout(fitAlbum, 0);
     $('selBar').hidden = !sel;
     $('bAdd').hidden = sel || albums;
     $('grid').hidden = albums; $('albums').hidden = !albums;
@@ -390,10 +392,50 @@
     updateSelBar();
     jumpUpdate();
   }
+  /* 위·아래 막대가 덮는 만큼 목록에 여백을 준다. 재는 것은 큰 제목이 보이는 상태로. */
+  const cols = () => { const c = (S && S.cfg.cols) || 3; return Math.max(c, Math.round(c * $('grid').clientWidth / 430)); };
+  function fitAlbum() {
+    if (!S || $('album').hidden) return;
+    const a = $('album');
+    a.classList.remove('sc');
+    a.style.setProperty('--ht', $('head').offsetHeight + 'px');
+    a.style.setProperty('--ft', (view.sel ? $('selBar') : $('tabbar')).offsetHeight + 'px');
+    $('grid').style.setProperty('--cols', cols());
+    onAlbumScroll(); jumpUpdate();
+  }
+  function onAlbumScroll() {
+    const el = $('grid').hidden ? $('albums') : $('grid');
+    $('album').classList.toggle('sc', el.scrollTop > 36);
+    $('mini').textContent = view.sel || $('grid').hidden ? $('title').textContent : dayAt(el.scrollTop + $('head').offsetHeight) || $('title').textContent;
+  }
+  for (const id of ['grid', 'albums']) $(id).addEventListener('scroll', onAlbumScroll, { passive: true });
+  /* 두 손가락으로 벌리면 칸이 커지고 오므리면 작아진다(한 줄에 2·3·5·7칸). 손가락 사이에 있던 사진은 제자리에 둔다. */
+  {
+    const g = $('grid'), STEPS = [2, 3, 5, 7]; let p = null;
+    const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    g.addEventListener('touchstart', e => { p = e.touches.length === 2 ? { d: dist(e.touches) } : null; }, { passive: true });
+    g.addEventListener('touchmove', e => {
+      if (!p || e.touches.length !== 2 || !S) return;
+      e.preventDefault();
+      const k = dist(e.touches) / p.d;
+      if (k > .72 && k < 1.35) return;
+      const now = STEPS.indexOf(S.cfg.cols || 3), n = Math.max(0, Math.min(STEPS.length - 1, now + (k > 1 ? -1 : 1)));
+      p.d = dist(e.touches);
+      if (n !== now) setCols(STEPS[n], (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
+    }, { passive: false });
+    g.addEventListener('touchend', () => { p = null; }, { passive: true });
+  }
+  function setCols(n, x, y) {
+    const g = $('grid'), at = document.elementFromPoint(x, y), t = at && at.closest('#grid .tile'), top = t && t.getBoundingClientRect().top;
+    S.cfg.cols = n; saveCfg().catch(() => {});
+    g.style.setProperty('--cols', cols());
+    if (t) g.scrollTop += t.getBoundingClientRect().top - top;
+    jumpUpdate(); onAlbumScroll();
+  }
   function updateSelBar() {
     if (!view.sel) return;
     const n = view.sel.size;
-    $('title').textContent = n ? `${n}개 선택됨` : '항목 선택';
+    $('title').textContent = $('mini').textContent = n ? `${n}개 선택됨` : '항목 선택';
     for (const id of ['selSave', 'selMove', 'selDel']) $(id).disabled = !n;
     const all = filtered().length;
     $('selAll').textContent = n && n === all ? '선택 해제' : '모두 선택';
@@ -468,15 +510,16 @@
     const y = max > 0 ? g.scrollTop / max * H : 0;
     $('jumpKnob').style.top = y + 'px';
     $('jumpTip').style.top = y + KNOB / 2 + 'px';
-    if (jDrag) $('jumpTip').textContent = dayAt(g.scrollTop);
+    if (jDrag) $('jumpTip').textContent = dayAt(g.scrollTop + $('head').offsetHeight);
   }
   function jumpUpdate() {
     const g = $('grid'), jp = $('jump');
     const can = !!S && !$('album').hidden && !g.hidden && g.scrollHeight > g.clientHeight * 2;
     jp.hidden = !can;
     if (!can) return;
-    jp.style.top = g.offsetTop + 6 + 'px';
-    jp.style.height = Math.max(KNOB + 20, g.clientHeight - 30) + 'px';
+    const a = $('album').style, ht = parseFloat(a.getPropertyValue('--ht')) || 0, ft = parseFloat(a.getPropertyValue('--ft')) || 0;
+    jp.style.top = ht + 6 + 'px';
+    jp.style.height = Math.max(KNOB + 20, g.clientHeight - ht - ft - 20) + 'px';
     placeKnob();
   }
   $('grid').addEventListener('scroll', () => {
@@ -486,7 +529,7 @@
     clearTimeout(jHide);
     jHide = setTimeout(() => { if (!jDrag) $('jump').classList.remove('show'); }, 1500);
   }, { passive: true });
-  addEventListener('resize', () => { if (S) jumpUpdate(); });
+  addEventListener('resize', () => { if (S) fitAlbum(); });
   {
     const knob = $('jumpKnob'), g = $('grid');
     knob.addEventListener('pointerdown', e => {
@@ -494,7 +537,7 @@
       e.preventDefault();
       jDrag = { id: e.pointerId, y0: e.clientY, k0: parseFloat(knob.style.top) || 0 };
       try { knob.setPointerCapture(e.pointerId); } catch { /* 없어도 된다 */ }
-      $('jumpTip').textContent = dayAt(g.scrollTop);
+      $('jumpTip').textContent = dayAt(g.scrollTop + $('head').offsetHeight);
       $('jumpTip').hidden = false;
     });
     knob.addEventListener('pointermove', e => {
@@ -539,7 +582,7 @@
     const tileAt = (x, y) => { const e = document.elementFromPoint(x, y); return e && e.closest ? e.closest('#grid .tile') : null; };
     function paint() {
       const r = g.getBoundingClientRect();
-      const t = tileAt(Math.max(r.left + 2, Math.min(d.x, r.right - 2)), Math.max(r.top + 2, Math.min(d.y, d.bottom - 2)));
+      const t = tileAt(Math.max(r.left + 2, Math.min(d.x, r.right - 2)), Math.max(r.top + $('head').offsetHeight + 2, Math.min(d.y, d.bottom - 2)));
       if (!t) return;
       const a = d.ids.indexOf(d.start), b = d.ids.indexOf(t.dataset.id);
       if (a < 0 || b < 0 || b === d.cur) return;
@@ -553,9 +596,9 @@
     function auto() {
       raf = 0;
       if (!d || !d.on) return;
-      const r = g.getBoundingClientRect(), zone = 70;
+      const top = g.getBoundingClientRect().top + $('head').offsetHeight, zone = 70;
       let v = 0;
-      if (d.y < r.top + zone) v = -Math.min(24, Math.ceil((r.top + zone - d.y) / 3));
+      if (d.y < top + zone) v = -Math.min(24, Math.ceil((top + zone - d.y) / 3));
       else if (d.y > d.bottom - zone) v = Math.min(24, Math.ceil((d.y - d.bottom + zone) / 3));
       if (v) { const before = g.scrollTop; g.scrollTop += v; if (g.scrollTop !== before) paint(); }
       raf = requestAnimationFrame(auto);
@@ -1500,36 +1543,341 @@
     if (V) showItem();
   }
 
-  /* ================= 크게 보기 ================= */
-  let V = null;   // { list, i, url, tok, z, fromCam }
+  /* ================= 크게 보기 =================
+     아이폰 사진 앱처럼: 옆으로 밀면 다음 사진이 따라 들어오고, 쓸어내리면 작아지면서 목록의 제자리로 돌아간다.
+     메모리를 아끼려고 원본은 지금 보는 한 장만 펼친다. 옆 사진과 아래 띠는 작은 그림(ph)만 쓴다.
+     V = { list, i, url, tok, fromCam, pg:[이전,지금,다음 쪽], z,x,y(확대·옮김), done(넘기는 중이면 마무리 함수) } */
+  let V = null;
+  const GAP = 18, calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const EASE = 'cubic-bezier(.22,.8,.28,1)';
+  const isPic = it => it.kind === 'image' || it.kind === 'video';
+  const tileOf = id => $('grid').querySelector(`.tile[data-id="${id}"]`);
   function openViewer(id, list = filtered(), fromCam = false) {
     const i = list.findIndex(x => x.id === id);
     if (i < 0) return;
-    V = { list, i, url: null, tok: 0, z: 1, fromCam };
-    $('viewer').classList.toggle('top', fromCam);   // 카메라 위에 띄운다
+    V = { list, i, url: null, tok: 0, fromCam, pg: [], z: 1, x: 0, y: 0, done: null };
+    const vw = $('viewer'), it = list[i], t = !fromCam && !calm && isPic(it) && tileOf(id), im = t && t.querySelector('img');
+    vw.classList.toggle('top', fromCam);   // 카메라 위에 띄운다
+    vw.classList.remove('bare');
     if (fromCam) camPause(true);
-    $('viewer').hidden = false;
+    vw.hidden = false; $('vBg').style.opacity = ''; $('vHead').style.opacity = $('vFoot').style.opacity = '';
     showItem();
+    if (im && im.naturalWidth) {   // 누른 칸에서 커지며 열린다
+      vw.classList.add('opening');
+      fly(im.src, t.getBoundingClientRect(), mediaRect(), t, 0, 1).then(() => vw.classList.remove('opening'));
+    }
   }
-  function freeView() {
+  /* 작은 그림이 a 자리에서 b 자리로 날아가는 움직임. 뒤 배경은 b0 → b1 로 짙어지거나 옅어진다. */
+  function fly(src, a, b, tileEl, b0, b1) {
+    const bg = h('div', { class: 'fly bg' }), el = h('div', { class: 'fly' }, h('img', { src, alt: '' }));
+    document.body.append(bg, el);
+    if (tileEl) tileEl.style.visibility = 'hidden';
+    const box = r => ({ left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' }), o = { duration: 270, easing: EASE, fill: 'forwards' };
+    bg.animate([{ opacity: b0 }, { opacity: b1 }], o);
+    el.animate([box(a), box(b)], o);
+    return new Promise(res => setTimeout(() => { bg.remove(); el.remove(); if (tileEl) tileEl.style.visibility = ''; res(); }, 275));
+  }
+  /* 지금 화면에서 사진이 실제로 차지하는 자리(끌거나 확대한 상태 그대로) */
+  function mediaRect() {
+    const p = V && V.pg[1], els = p ? [...p.querySelectorAll('.full, video, .ph')] : [], e = els.find(x => x.naturalWidth || x.videoWidth) || els[0];
+    if (!e) return null;
+    const it = V.list[V.i], r = e.getBoundingClientRect(), w = e.naturalWidth || e.videoWidth || it.w || 1, hh = e.naturalHeight || e.videoHeight || it.h || 1;
+    const k = Math.min(r.width / w, r.height / hh);
+    return { left: r.left + (r.width - w * k) / 2, top: r.top + (r.height - hh * k) / 2, width: w * k, height: hh * k };
+  }
+  function freeView(keep) {
     if (pip && $('stage').contains(pip.el)) {   // 다른 것을 크게 보면 숏폼 창은 닫는다
       const p = pip; pip = null;
       if (p.on) exitPip(p.el);
       dropPip(p);
     }
     if (!V) return;
-    const v = $('stage').querySelector('video');
-    if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+    for (const v of $('stage').querySelectorAll('video')) { v.pause(); v.removeAttribute('src'); v.load(); }
     if (V.url) { URL.revokeObjectURL(V.url); V.url = null; }
-    $('stage').replaceChildren();
+    if (!keep) $('stage').replaceChildren();
   }
   function closeViewer() {
     const fromCam = V && V.fromCam;
     if (pip && pip.on && $('stage').contains(pip.el)) V = null;   // 숏폼 창이 떠 있으면 영상은 그대로 두고 화면만 닫는다
     else freeView();
-    V = null; $('viewer').hidden = true; $('viewer').classList.remove('top'); $('vMemo').textContent = '';
+    V = null; $('viewer').hidden = true; $('viewer').classList.remove('top', 'opening', 'bare'); $('vMemo').textContent = ''; $('vStrip').replaceChildren();
     if (fromCam && cam.stream) { camPause(false); setCamLast(latestShot()); }   // 카메라로 돌아간다
   }
+  /* 보던 사진이 있는 곳으로 뒤의 목록을 옮기고 그 칸을 돌려준다(없으면 null) */
+  function toTile(it) {
+    const t = V && !V.fromCam && !$('grid').hidden && tileOf(it.id);
+    if (!t) return null;
+    const g = $('grid'), top = $('head').offsetHeight, r = t.getBoundingClientRect(), bottom = g.getBoundingClientRect().bottom - $('tabbar').offsetHeight;
+    if (r.top < top || r.bottom > bottom) { g.scrollTop += (r.top + r.bottom) / 2 - (top + bottom) / 2; onAlbumScroll(); }
+    return t;
+  }
+  /* 목록의 제자리로 작아지며 닫는다 */
+  function shutViewer() {
+    if (!V) return;
+    const it = V.list[V.i], src = S && S.urls.get(it.id), a = mediaRect(), dark = parseFloat($('vBg').style.opacity || '1');
+    const go = !V.fromCam && !calm && isPic(it) && src && a;
+    const tileEl = toTile(it);
+    closeViewer();
+    if (!tileEl) return;
+    tileEl.style.visibility = '';
+    if (go) fly(src, a, tileEl.getBoundingClientRect(), tileEl, dark, 0);
+  }
+
+  /* ----- 한 쪽(페이지) ----- */
+  function pageOf(it) {
+    const old = V.pg.find(p => p && p.dataset.id === it.id);
+    if (old) {   // 이미 화면에 있던 쪽은 다시 써서 깜빡이지 않게 한다
+      for (const e of [...old.children]) if (!e.classList.contains('ph') && !e.classList.contains('note')) e.remove();
+      for (const e of old.children) { e.style.transform = e.style.transition = e.style.visibility = ''; }
+      return old;
+    }
+    const pg = h('div', { class: 'pg ' + it.kind, data: { id: it.id } });
+    if (isPic(it)) {
+      const ph = h('img', { class: 'ph', alt: '' }), me = S, u = me.urls.get(it.id);
+      if (u) ph.src = u; else thumbUrl(me, it.id).then(x => { if (x) ph.src = x; });
+      pg.append(ph);
+    } else if (it.kind === 'note') pg.append(h('div', { class: 'note' }, h('h2', { text: it.title || '메모' }), h('pre', { text: it.text || '' })));
+    return pg;
+  }
+  const pageW = () => $('stage').clientWidth + GAP;
+  function place(dx, anim) {
+    if (!V) return;
+    V.pg.forEach((p, k) => { if (p) { p.style.transition = anim ? `transform .3s ${EASE}` : 'none'; p.style.transform = `translate3d(${(k - 1) * pageW() + dx}px,0,0)`; } });
+  }
+  function applyZoom(anim) {
+    if (!V || !V.pg[1]) return;
+    for (const e of V.pg[1].querySelectorAll('img')) { e.style.transition = anim ? `transform .26s ${EASE}` : 'none'; e.style.transform = V.z === 1 && !V.x && !V.y ? '' : `translate3d(${V.x}px,${V.y}px,0) scale(${V.z})`; }
+  }
+  /* 확대한 사진이 화면 밖으로 나가 버리지 않게 옮길 수 있는 만큼만 */
+  function clampPan() {
+    const st = $('stage'), e = V.pg[1] && [...V.pg[1].querySelectorAll('img')].find(x => x.naturalWidth);
+    if (!e) { V.x = V.y = 0; return; }
+    const k = Math.min(st.clientWidth / e.naturalWidth, st.clientHeight / e.naturalHeight) * V.z;
+    const mx = Math.max(0, (e.naturalWidth * k - st.clientWidth) / 2), my = Math.max(0, (e.naturalHeight * k - st.clientHeight) / 2);
+    V.x = Math.max(-mx, Math.min(mx, V.x)); V.y = Math.max(-my, Math.min(my, V.y));
+  }
+  const timeOf = t => { const d = new Date(t), H = d.getHours(); return `${H < 12 ? '오전' : '오후'} ${H % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  function vHeadText(v, it) {
+    $('vTitle').replaceChildren(h('b', { text: dayLabel(it.added) }), h('small', { text: [timeOf(it.added), `${v.i + 1}/${v.list.length}`, it.folder].filter(Boolean).join(' · ') }));
+  }
+  async function showItem(wait = 0) {
+    const me = S, v = V;
+    if (!me || !v) return;
+    const it = v.list[v.i], tok = ++v.tok;
+    const stale = () => S !== me || V !== v || v.tok !== tok;
+    freeView(true); v.z = 1; v.x = v.y = 0; v.done = null;
+    vHeadText(v, it);
+    $('vPip').hidden = !(isPic(it) && canPip());
+    $('vMemo').textContent = it.kind === 'note' ? '' : (it.memo || '');
+    drawStrip();
+    const vw = $('viewer');
+    vw.style.setProperty('--vt', $('vHead').offsetHeight + 'px'); vw.style.setProperty('--vb', $('vFoot').offsetHeight + 'px');
+    v.pg = [v.list[v.i - 1], it, v.list[v.i + 1]].map(x => x ? pageOf(x) : null);
+    $('stage').replaceChildren(...v.pg.filter(Boolean)); place(0, false);
+    const cur = v.pg[1], ph = cur.querySelector('.ph');
+    if (wait) { await new Promise(r => setTimeout(r, wait)); if (stale()) return; }   // 띠를 훑는 동안에는 원본을 열지 않는다
+    const say = t => { let p = cur.querySelector('.info'); if (!p) { p = h('p', { class: 'info' }); cur.append(p); } p.textContent = t; };
+    const hush = () => { const p = cur.querySelector('.info'); if (p) p.remove(); };
+    const whole = async label => {
+      const t0 = Date.now();   // 금방 열리면 글자를 띄우지 않는다
+      const b = await Store.readBlob(me.key, it.id, it, x => { if (!stale() && Date.now() - t0 > 400) say(`${label} ${Math.round(x * 100)}%`); }, stale).catch(() => null);
+      if (stale()) return null;
+      if (!b) { say('열 수 없습니다.\n설정 → 보관함 점검으로 확인해 보세요.'); return null; }
+      return v.url = URL.createObjectURL(b);
+    };
+    if (it.kind === 'image') {
+      const u = await whole('여는 중');
+      if (!u) return;
+      const img = h('img', { class: 'full', alt: '' });
+      img.onload = () => { if (stale()) return; hush(); img.style.opacity = 1; if (ph) ph.style.visibility = 'hidden'; saveThumbFromImage(me, it, img); };
+      img.onerror = () => { if (!stale()) say('이 형식은 여기서 볼 수 없습니다.\n"…"에서 꺼내서 보세요.'); };
+      img.src = u; cur.append(img); applyZoom(false);
+    } else if (it.kind === 'video') {
+      const ready = x => x.addEventListener('playing', () => { if (ph) ph.style.visibility = 'hidden'; }, { once: true });
+      const vid = h('video', { controls: '', playsinline: '' });
+      const slow = async () => {
+        if (stale()) return;
+        vid.remove();
+        const u = await whole('영상 전체를 푸는 중');
+        if (!u) return;
+        const v2 = h('video', { controls: '', playsinline: '' });
+        v2.onerror = () => { if (!stale()) say('이 영상 형식은 여기서 재생할 수 없습니다.\n"…"에서 꺼내서 보세요.'); };
+        hush(); ready(v2); cur.append(v2); v2.src = u;
+      };
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        vid.addEventListener('error', slow, { once: true });
+        saveThumbFromPlaying(me, it, vid); ready(vid);
+        cur.append(vid); vid.src = './m/' + it.id;
+      } else slow();
+    } else if (it.kind === 'file') say(`${it.name || '파일'}\n${sizeText(it.size)}\n\n"…"에서 꺼내서 열 수 있습니다.`);
+  }
+  function step(d) {
+    if (!V) return;
+    if (V.done) V.done();
+    const v = V;
+    if (!v.list[v.i + d]) return place(0, true);
+    const end = () => { if (V !== v || v.done !== end) return; v.done = null; v.i += d; showItem(); };
+    if (calm || !v.pg[1 + d]) { v.done = end; return end(); }
+    v.done = end; place(-d * pageW(), true);
+    setTimeout(end, 300);
+  }
+
+  /* ----- 아래 작은 사진 띠: 누르면 그 사진으로, 밀면 훑어 넘긴다 ----- */
+  const CELL = 34;
+  function drawStrip(shift = 0) {
+    const st = $('vStrip'), v = V, n = v.list.length;
+    st.hidden = n < 2;
+    if (n < 2) return;
+    const old = new Map([...st.children].map(e => [e.dataset.id, e])), half = Math.ceil(st.clientWidth / CELL / 2) + 3, kids = [];
+    for (let k = Math.max(0, v.i - half); k <= Math.min(n - 1, v.i + half); k++) {
+      const it = v.list[k];
+      let e = old.get(it.id);
+      if (!e) {
+        e = h('button', { type: 'button', class: 'cell ' + it.kind, data: { id: it.id }, 'aria-label': `${k + 1}번째` });
+        if (isPic(it)) { const im = h('img', { alt: '' }), me = S, u = me.urls.get(it.id); if (u) im.src = u; else thumbUrl(me, it.id).then(x => { if (x) im.src = x; }); e.append(im); }
+      }
+      e.classList.toggle('on', k === v.i);
+      e.style.transform = `translateX(${(k - v.i) * CELL + shift + (k === v.i ? 0 : k < v.i ? -7 : 7)}px)`;
+      kids.push(e);
+    }
+    st.replaceChildren(...kids);
+  }
+  {
+    const st = $('vStrip'); let d = null;
+    st.addEventListener('pointerdown', e => { if (!V || e.button > 0) return; if (V.done) V.done(); d = { id: e.pointerId, x: e.clientX, i: V.i, moved: false, hit: e.target.closest('.cell') }; try { st.setPointerCapture(e.pointerId); } catch { /* 없어도 된다 */ } });
+    st.addEventListener('pointermove', e => {
+      if (!d || !V || e.pointerId !== d.id) return;
+      const dx = e.clientX - d.x;
+      if (!d.moved && Math.abs(dx) < 5) return;
+      d.moved = true;
+      const n = Math.max(0, Math.min(V.list.length - 1, d.i - Math.round(dx / CELL)));
+      if (n !== V.i) { V.i = n; showItem(160); }
+      drawStrip(Math.max(-CELL / 2, Math.min(CELL / 2, dx + (n - d.i) * CELL)));
+    });
+    const up = e => {
+      if (!d || e.pointerId !== d.id) return;
+      const c = d; d = null;
+      if (!V) return;
+      if (!c.moved && c.hit && e.type === 'pointerup') { const n = V.list.findIndex(x => x.id === c.hit.dataset.id); if (n >= 0 && n !== V.i) { V.i = n; return showItem(); } }
+      drawStrip();
+    };
+    st.addEventListener('pointerup', up); st.addEventListener('pointercancel', up);
+  }
+
+  /* ----- 손가락 동작 ----- */
+  {
+    const st = $('stage'), ps = new Map();
+    let g = null, tapT = 0, lastTap = null;
+    const chrome = o => { $('vHead').style.opacity = $('vFoot').style.opacity = o === 1 ? '' : o; };
+    const mid = () => { const a = [...ps.values()], r = st.getBoundingClientRect(); return { x: (a[0].x + a[1].x) / 2 - r.left - r.width / 2, y: (a[0].y + a[1].y) / 2 - r.top - r.height / 2, d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1 }; };
+    const drag = (dx, dy, anim) => {   // 쓸어내리는 동안: 사진은 손가락을 따라 작아지고 배경은 옅어진다
+      const p = V.pg[1], H = st.clientHeight, f = Math.max(0, Math.min(1, dy / (H * .6)));
+      p.style.transition = $('vBg').style.transition = anim ? `transform .26s ${EASE}, opacity .26s` : 'none';
+      p.style.transform = dx || dy ? `translate3d(${dx}px,${dy}px,0) scale(${1 - f * .45})` : 'translate3d(0,0,0)';
+      $('vBg').style.opacity = 1 - f; chrome(dy ? 0 : 1);
+    };
+    const zoomAt = (cx, cy, z) => {   // (cx,cy)=화면 가운데에서 잰 자리. 그 자리가 그대로 있게 확대한다
+      const r = st.getBoundingClientRect(), px = cx - r.left - r.width / 2, py = cy - r.top - r.height / 2;
+      V.x = px - (px - V.x) * z / V.z; V.y = py - (py - V.y) * z / V.z; V.z = z;
+      if (z === 1) V.x = V.y = 0; clampPan(); applyZoom(true);
+    };
+    st.addEventListener('pointerdown', e => {
+      if (!V || e.button > 0 || !V.pg[1]) return;
+      if (V.done) V.done();
+      const it = V.list[V.i];
+      if (it.kind === 'note' && e.pointerType === 'mouse') return;   // 컴퓨터에서는 메모 글자를 긁을 수 있게
+      if (it.kind === 'video' && !ps.size) {   // 영상 아래쪽 재생 막대를 만질 때는 넘기지 않는다
+        const v = st.querySelector('.cur video, video'), r = v && v.getBoundingClientRect();
+        if (r && e.clientY > r.bottom - 80) return;
+      }
+      ps.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (ps.size === 1) g = { x: e.clientX, y: e.clientY, t: Date.now(), mode: '', px: V.x, py: V.y, tr: [] };
+      else if (ps.size === 2 && it.kind === 'image') {
+        if (g && g.mode === 'page') place(0, false); if (g && g.mode === 'close') { drag(0, 0, false); if (g.tile) g.tile.style.visibility = ''; }
+        const m = mid(); g = { mode: 'pinch', m, z: V.z, px: V.x, py: V.y };
+      }
+    });
+    st.addEventListener('pointermove', e => {
+      const p = ps.get(e.pointerId);
+      if (!p || !g || !V) return;
+      p.x = e.clientX; p.y = e.clientY;
+      if (g.mode === 'pinch') {
+        if (ps.size < 2) return;
+        const m = mid(), z = Math.max(.5, Math.min(10, g.z * m.d / g.m.d));
+        V.z = z; V.x = m.x - (g.m.x - g.px) * z / g.z; V.y = m.y - (g.m.y - g.py) * z / g.z;
+        $('vBg').style.opacity = z < 1 ? Math.max(.3, z) : ''; return applyZoom(false);
+      }
+      const dx = e.clientX - g.x, dy = e.clientY - g.y;
+      if (!g.mode) {
+        if (Math.hypot(dx, dy) < 9) return;
+        const it = V.list[V.i], note = V.pg[1].querySelector('.note');
+        g.mode = V.z > 1.01 ? 'pan' : Math.abs(dx) > Math.abs(dy) * 1.1 ? 'page' : dy > 0 ? 'close' : 'up';
+        if (note && note.scrollHeight > note.clientHeight + 1 && g.mode !== 'page') g.mode = 'none';
+        if (g.mode === 'up' && it.kind === 'video') g.mode = 'none';
+        if (g.mode === 'close') { g.tile = toTile(it); if (g.tile && isPic(it)) g.tile.style.visibility = 'hidden'; }   // 뒤 목록에서는 그 칸을 비워 둔다
+        try { st.setPointerCapture(e.pointerId); } catch { /* 없어도 된다 */ }
+      }
+      g.tr.push([Date.now(), e.clientX, e.clientY]); if (g.tr.length > 6) g.tr.shift();
+      if (g.mode === 'pan') { V.x = g.px + dx; V.y = g.py + dy; applyZoom(false); }
+      else if (g.mode === 'page') place(V.list[V.i + (dx < 0 ? 1 : -1)] ? dx : dx * .3, false);
+      else if (g.mode === 'close') drag(dx, Math.max(0, dy), false);
+    });
+    const end = e => {
+      if (!ps.delete(e.pointerId) || !g) return;
+      const k = g, lost = e.type === 'pointercancel';
+      if (!V) { g = null; if (k.tile) k.tile.style.visibility = ''; return; }
+      if (k.mode === 'pinch') {
+        if (ps.size) return;   // 두 손가락이 다 떨어질 때까지
+        g = null;
+        if (V.z < .78 && !lost) return shutViewer();   // 오므리면 목록으로
+        $('vBg').style.opacity = '';
+        if (V.z < 1.02) { V.z = 1; V.x = V.y = 0; } else { V.z = Math.min(V.z, 8); clampPan(); }
+        return applyZoom(true);
+      }
+      g = null;
+      const dx = e.clientX - k.x, dy = e.clientY - k.y, a = k.tr[0], b = k.tr[k.tr.length - 1], ms = a && b ? Math.max(1, b[0] - a[0]) : 1;
+      const vx = a ? (b[1] - a[1]) / ms : 0, vy = a ? (b[2] - a[2]) / ms : 0;
+      if (k.mode === 'pan') { V.x += vx * 90; V.y += vy * 90; clampPan(); return applyZoom(true); }
+      if (k.mode === 'page') {
+        const go = !lost && (Math.abs(dx) > st.clientWidth * .33 || (Math.abs(vx) > .35 && vx * dx > 0));
+        return go ? step(dx < 0 ? 1 : -1) : place(0, true);
+      }
+      if (k.mode === 'close') {
+        if (!lost && (dy > st.clientHeight * .14 || vy > .5)) return shutViewer();
+        if (k.tile) k.tile.style.visibility = '';
+        return drag(0, 0, true);
+      }
+      if (k.mode === 'up') { if (!lost && dy < -60) showInfo(V.list[V.i]); return; }
+      if (k.mode || lost || Date.now() - k.t > 400) return;
+      // 톡: 단추 숨기기/보이기, 톡톡: 그 자리를 크게
+      if (V.list[V.i].kind !== 'image') return;
+      if (lastTap && Date.now() - lastTap.t < 300 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+        clearTimeout(tapT); lastTap = null; return zoomAt(e.clientX, e.clientY, V.z > 1 ? 1 : 2.5);
+      }
+      lastTap = { t: Date.now(), x: e.clientX, y: e.clientY };
+      clearTimeout(tapT); tapT = setTimeout(() => { if (V) $('viewer').classList.toggle('bare'); }, 260);
+    };
+    st.addEventListener('pointerup', end); st.addEventListener('pointercancel', end);
+    addEventListener('resize', () => { if (V) { place(0, false); clampPan(); applyZoom(false); drawStrip(); } });
+    addEventListener('keydown', e => {   // 컴퓨터 자판
+      if (!V || !$('dlg').hidden || !$('sheet').hidden) return;
+      if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1); else if (e.key === 'Escape') shutViewer();
+    });
+  }
+  /* 사진 정보: 위로 쓸어올리거나 ⓘ 단추 */
+  async function showInfo(it) {
+    if (!S) return;
+    if (it.kind === 'note') return editNote(it);
+    const d = new Date(it.added);
+    const go = await dlg({
+      title: it.name || '이름 없음', ok: it.memo ? '설명 고치기' : '설명 달기', cancel: '닫기',
+      text: [`넣은 날  ${fullDay(d)} ${timeOf(d)}`, it.w && it.h ? `크기  ${it.w} × ${it.h}` : '', it.dur ? `길이  ${clock(it.dur)}` : '', `용량  ${sizeText(it.size || 0)}`,
+        `앨범  ${it.folder || '없음'}`, it.memo ? `\n${it.memo}` : ''].filter(Boolean).join('\n')
+    });
+    if (go) editMemo(it);
+  }
+  $('vClose').onclick = shutViewer;
+  $('vInfo').onclick = () => { if (V) showInfo(V.list[V.i]); };
 
   /* ================= 숏폼(작은 창) =================
      영상은 통째로 풀어서(서비스워커·열쇠 없이도 나오게), 사진·GIF는 캔버스에 그려 "그 사진만 나오는 영상"으로 만들어
@@ -1538,7 +1886,8 @@
      아이폰은 단추를 누른 "바로 그 순간"에만 작은 창을 허락하므로, 준비를 다 끝낸 뒤 확인 단추의 누름 안에서 곧바로 연다. */
   let pip = null;   // { el, url, id, on, stop }
   const PIP_MAX = 700 * 1048576;
-  const canPip = () => !!(document.pictureInPictureEnabled || HTMLVideoElement.prototype.webkitSupportsPresentationMode);
+  // 홈 화면에 추가한 앱에서는 아이폰이 작은 창을 거절한다(2026-12-25 실물 확인, WebKit 버그 303885). 눌러도 오류만 나오므로 숨긴다.
+  const canPip = () => !navigator.standalone && !!(document.pictureInPictureEnabled || HTMLVideoElement.prototype.webkitSupportsPresentationMode);
   function exitPip(v) {
     try {
       if (document.pictureInPictureElement === v) document.exitPictureInPicture().catch(() => {});
@@ -1676,7 +2025,7 @@
     }
     watchPip(v);
     pip = { el: v, url, id: it.id, on: false, stop };
-    $('stage').replaceChildren(v);
+    V.pg = []; $('stage').replaceChildren(v);
     try { v.play().catch(() => {}); } catch { /* 없어도 된다 */ }
     await waitMeta(v);
     try { if (at && it.kind === 'video') v.currentTime = at; } catch { /* 처음부터 */ }
@@ -1686,95 +2035,6 @@
       text: '작은 창은 화면 구석으로 밀거나 크기를 바꿀 수 있고, 앱을 나가도 계속 보입니다.\n\n보관함은 평소처럼 바로 잠기고, 이것 하나만 작은 창에 남습니다. 작은 창을 닫으면 이것도 지워집니다.'
     });
   };
-  function fitImage() {
-    const img = $('stage').querySelector('img');
-    if (!img || !img.naturalWidth) return;
-    const st = $('stage'), k = Math.min(st.clientWidth / img.naturalWidth, st.clientHeight / img.naturalHeight);
-    img.style.width = Math.round(img.naturalWidth * k * V.z) + 'px';
-    img.style.height = Math.round(img.naturalHeight * k * V.z) + 'px';
-  }
-  const titleOf = (v, it) => [`${v.i + 1} / ${v.list.length}`, it.folder, it.w && it.h ? `${it.w}×${it.h}` : '', it.size ? sizeText(it.size) : '']
-    .filter(Boolean).join(' · ');
-  async function showItem() {
-    const me = S, v = V;
-    if (!me || !v) return;
-    const it = v.list[v.i], tok = ++v.tok;
-    const stale = () => S !== me || V !== v || v.tok !== tok;
-    freeView(); v.z = 1;
-    const st = $('stage');
-    $('vTitle').textContent = titleOf(v, it);
-    $('vPip').hidden = !((it.kind === 'video' || it.kind === 'image') && canPip());
-    $('vMemo').textContent = it.kind === 'note' ? '' : (it.memo || '');
-    const info = t => { const p = h('p', { class: 'info', text: t }); st.replaceChildren(p); return p; };
-    const whole = async label => {
-      const p = info(label);
-      const b = await Store.readBlob(me.key, it.id, it, x => { p.textContent = `${label} ${Math.round(x * 100)}%`; }, stale).catch(() => null);
-      if (stale()) return null;
-      if (!b) { info('열 수 없습니다.'); return null; }
-      return v.url = URL.createObjectURL(b);
-    };
-    if (it.kind === 'image') {
-      const u = await whole('여는 중');
-      if (!u) return;
-      const img = h('img', { alt: '' });
-      img.onload = () => { if (!stale()) { fitImage(); saveThumbFromImage(me, it, img); } };
-      img.onerror = () => { if (!stale()) info('이 형식은 여기서 볼 수 없습니다. "더보기"에서 꺼내서 보세요.'); };
-      st.replaceChildren(img); img.src = u;
-    } else if (it.kind === 'video') {
-      const vid = h('video', { controls: '', playsinline: '' });
-      const slow = async () => {
-        if (stale()) return;
-        const u = await whole('영상 전체를 푸는 중');
-        if (!u) return;
-        const v2 = h('video', { controls: '', playsinline: '' });
-        v2.onerror = () => { if (!stale()) info('이 영상 형식은 여기서 재생할 수 없습니다. "더보기"에서 꺼내서 보세요.'); };
-        st.replaceChildren(v2); v2.src = u;
-      };
-      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-        vid.addEventListener('error', slow, { once: true });
-        saveThumbFromPlaying(me, it, vid);
-        st.replaceChildren(vid); vid.src = './m/' + it.id;
-      } else slow();
-    } else if (it.kind === 'note') {
-      st.replaceChildren(h('div', { class: 'note' }, h('h2', { text: it.title || '메모' }), h('pre', { text: it.text || '' })));
-    } else info(`${it.name || '파일'}\n${sizeText(it.size)}\n\n"더보기"에서 꺼내서 열 수 있습니다.`);
-  }
-  function step(d) {
-    if (!V) return;
-    const n = V.i + d;
-    if (n < 0 || n >= V.list.length) return;
-    V.i = n; showItem();
-  }
-  $('vClose').onclick = closeViewer;
-  $('vPrev').onclick = () => step(-1);
-  $('vNext').onclick = () => step(1);
-  addEventListener('resize', () => { if (V) fitImage(); });
-  {
-    const st = $('stage');
-    let sx = 0, sy = 0, d0 = 0, z0 = 1, lastTap = 0;
-    const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
-    st.addEventListener('touchstart', e => {
-      if (e.touches.length === 2) { d0 = dist(e.touches); z0 = V ? V.z : 1; }
-      else { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }
-    }, { passive: true });
-    st.addEventListener('touchmove', e => {
-      if (e.touches.length !== 2 || !V || !d0) return;
-      e.preventDefault();
-      V.z = Math.max(1, Math.min(6, z0 * dist(e.touches) / d0));
-      fitImage();
-    }, { passive: false });
-    st.addEventListener('touchend', e => {
-      if (e.touches.length || !V) return;
-      if (d0) { d0 = 0; return; }
-      const t = e.changedTouches[0], dx = t.clientX - sx, dy = t.clientY - sy;
-      if (V.z === 1 && Math.abs(dx) > 70 && Math.abs(dy) < 50 && !st.querySelector('video')) return step(dx < 0 ? 1 : -1);
-      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
-        const now = Date.now();
-        if (now - lastTap < 320) { V.z = V.z > 1 ? 1 : 2.5; fitImage(); lastTap = 0; } else lastTap = now;
-      }
-    }, { passive: true });
-    st.addEventListener('dblclick', () => { if (V && !touch) { V.z = V.z > 1 ? 1 : 2.5; fitImage(); } });
-  }
   $('vMore').onclick = () => {
     if (!V || !S) return;
     const it = V.list[V.i], acts = [];
@@ -1789,7 +2049,7 @@
     if (f === null || S !== me) return;
     it.folder = f; await saveMeta(it, me); if (f) await addAlbumName(f, me);
     if (S !== me) return;
-    render(); if (V) $('vTitle').textContent = titleOf(V, it);
+    render(); if (V) vHeadText(V, it);
     toast(f ? `"${f}" 앨범에 넣었습니다` : '앨범에서 뺐습니다');
   };
   $('vDel').onclick = () => { if (V && S) deleteCurrent(V.list[V.i]); };
