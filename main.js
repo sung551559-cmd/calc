@@ -545,7 +545,9 @@
      camQ4k camMic camGrid camTimer camLabel(마지막으로 고른 후면 렌즈 이름) */
   const PHOTO_RES = [[4032, 3024], [3840, 2160], [3264, 2448], [2592, 1944], [1920, 1440]];
   const LIGHT_RES = [1920, 1440];
-  const LOOK = { c: 1.08, s: 1.2 };   // style.css 의 #camVideo.vivid 와 같은 값
+  /* style.css 의 #camVideo.vivid 와 같은 값. 2026-12-25 사용자가 보낸 사진 3쌍(기본 카메라 / 이 앱)의
+     같은 물체 색을 비교해 정했다: 대비 1.12 가 가장 가깝고, 채도를 올리면 오히려 멀어졌다. */
+  const LOOK = { c: 1.12, s: 1.0 };
   const cam = {
     stream: null, mode: 'photo', facing: 'environment', deviceId: null, label: '', devices: [], zoom: null, z: 1,
     rec: null, grabbing: false, queue: Promise.resolve(), saved: 0, pending: 0, failed: 0,
@@ -701,7 +703,7 @@
       rows.push(seg('크기', [['big', '크게 · 1200만'], ['light', '가볍게 · 280만']], c.camSize || 'big', val => set('camSize', val, true)));
       rows.push(h('p', { class: 'hint', text: '"가볍게"는 화면이 부드럽고 파일이 작습니다. 글씨를 찍을 때는 "크게"를 권합니다.' }));
       rows.push(seg('비율', [['4:3', '4:3'], ['16:9', '16:9'], ['1:1', '1:1']], c.camRatio || '4:3', val => set('camRatio', val)));
-      rows.push(seg('색감', [['vivid', '선명'], ['raw', '원본']], c.camLook || 'vivid', val => set('camLook', val)));
+      rows.push(seg('색감', [['vivid', '기본 카메라처럼'], ['raw', '원본']], c.camLook || 'vivid', val => set('camLook', val)));
     } else {
       rows.push(seg('화질', [[false, '1080p'], [true, '4K']], !!c.camQ4k, val => set('camQ4k', val, true)));
       rows.push(seg('소리 녹음', [[true, '켬'], [false, '끔']], c.camMic !== false, val => set('camMic', val, true)));

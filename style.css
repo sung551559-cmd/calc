@@ -108,7 +108,7 @@ progress { width: 100%; height: 10px; accent-color: #ff9f0a; }
 #camVideo.blink { opacity: .25; }
 #camVideo.mirror { transform: scaleX(-1); }
 /* "색감: 선명" — 저장할 때 main.js 의 LOOK 값과 같은 계산을 한다. 둘을 함께 바꿀 것. */
-#camVideo.vivid { filter: contrast(1.08) saturate(1.2); }
+#camVideo.vivid { filter: contrast(1.12); }
 #camFrame { position: absolute; z-index: 1; pointer-events: none; }
 #camFrame.crop { box-shadow: 0 0 0 100vmax rgba(0,0,0,.62); }
 #camFrame i { display: none; position: absolute; background: rgba(255,255,255,.5); box-shadow: 0 0 1px rgba(0,0,0,.5); }
