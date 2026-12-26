@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VER = 'v30';   // sw.js 의 VER 와 함께 올린다
+  const APP_VER = 'v32';   // sw.js 의 VER 와 함께 올린다
   const h = (tag, props = {}, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -267,7 +267,7 @@
     if (!S) return;
     const v = $('stage').querySelector('video');
     // 크게 보기에서 영상이 나오는 동안은 잠그지 않는다. 숏폼(작은 창)만 떠 있을 때는 보관함은 평소처럼 잠긴다.
-    if (V && !job && !$('viewer').hidden && isGif(V.list[V.i])) { if (Date.now() - handAt < GIF_STAY) lastTouch = Date.now(); else return lock(); }
+    if (V && !job && !$('viewer').hidden && watching(V)) { if (Date.now() - handAt < GIF_STAY) lastTouch = Date.now(); else return lock(); }
     if (job || picker || cam.rec || (v && !v.paused && !v.ended && !$('viewer').hidden)) { lastTouch = Date.now(); return; }
     if (Date.now() - lastTouch > idleMs()) lock();
   }, 3000);
@@ -420,7 +420,8 @@
     $('albums').replaceChildren(...kids);
   }
   /* 이어보기 단추로 볼 것: 앨범 안에서는 그 앨범의 GIF 전부, 하트 목록에서는 하트 한 GIF */
-  const albumGifs = () => view.kind === 'fav' && view.page !== 'trash' ? filtered().filter(isGif) : view.page === 'folder' ? S.items.filter(it => isGif(it) && (it.folder || '') === view.folder) : [];
+  const playable = () => (view.kind === 'fav' && view.page !== 'trash' ? filtered() : view.page === 'folder' ? S.items.filter(it => (it.folder || '') === view.folder) : []).filter(it => it.kind === 'image');
+  const showSec = () => (S && S.cfg.show) || 4;   // 슬라이드쇼에서 사진 한 장을 보여 주는 시간(초)
   function render() {
     if (!S) return;
     const albums = view.page === 'albums', sel = !!view.sel || view.page === 'trash';
@@ -442,13 +443,14 @@
     setTimeout(fitAlbum, 0);
     $('selBar').hidden = !sel || trash; $('trashBar').hidden = !trash;
     $('bAdd').hidden = sel || albums;
-    const gifs = !albums && !sel ? albumGifs().length : 0;
+    const pl = !albums && !sel ? playable() : [], gifs = pl.filter(isGif).length, pics = pl.length - gifs;
     bkNote();
     const only = loose(), rest = S.items.filter(it => !it.folder).length;
     $('sort').hidden = view.page !== 'all' || view.kind === 'fav' || sel || rest === S.items.length;
     $('sortAll').classList.toggle('on', !only); $('sortLoose').classList.toggle('on', only); $('sortLoose').textContent = `앨범에 안 넣은 것 ${rest}`;
-    $('bMix').hidden = gifs < 3;
-    $('bPlay').hidden = !gifs; $('bPlayText').textContent = `GIF ${gifs}개 이어보기`;
+    $('bMix').hidden = pl.length < 3;
+    $('bPlay').hidden = !gifs && pics < 2;
+    $('bPlayText').textContent = !pl.length ? '' : !pics ? `GIF ${gifs}개 이어보기` : !gifs ? `슬라이드쇼 ${pics}장` : '슬라이드쇼 · GIF';
     $('grid').hidden = albums; $('albums').hidden = !albums;
     io.disconnect();
     if (albums) {
@@ -1900,13 +1902,32 @@
     setTimeout(() => { if (V === v && v.tok === tok && !goNext(v)) playNext(v, tok, ms); }, ms);
   }
   /* 다음 것으로 넘긴다. 지금은 넘기면 안 되거나 넘길 것이 없으면 false. */
+  /* 슬라이드쇼: 앞 사진을 위에 겹쳐 두었다가, 다음 사진이 다 뜨면 스르르 걷는다 */
+  let ghost = null;
+  function dropGhost() { const g = ghost; ghost = null; if (!g) return; clearTimeout(g.t); g.el.remove(); if (g.cv) g.cv.width = g.cv.height = 0; }
+  function takeGhost(v) {   // 지금 사진을 떼어 온다(움직이는 GIF를 직접 그리는 캔버스는 뺀다)
+    dropGhost();
+    const f = !calm && v.fade && !v.gif && v.pg[1] && v.pg[1].querySelector('.full');
+    if (!f || !f.naturalWidth) return null;
+    const cv = v.fixed || null; v.fixed = null;
+    return { el: h('div', { class: 'pg image leaving' }, f), cv, t: 0 };
+  }
+  function unghost() {
+    const g = ghost; if (!g || g.out) return;
+    g.out = true; clearTimeout(g.t);
+    const ms = showSec() < 2 ? 300 : 700;   // 1초마다 넘길 때는 짧게 걷는다
+    g.el.style.transition = `opacity ${ms}ms ease`; g.el.style.opacity = 0;
+    g.t = setTimeout(() => { if (ghost === g) dropGhost(); }, ms + 50);
+  }
   function goNext(v) {
     // 만지는 중, 다른 창이 떠 있는 중에는 넘기지 않고 한 바퀴 더 보여 준다
     if (touching() || v.done || job || !$('dlg').hidden || !$('sheet').hidden || !$('gifSet').hidden || (pip && $('stage').contains(pip.el))) return false;
     if (v.list.length < 2) return false;
     if (v.i + 1 < v.list.length) v.i++;
     else { if (v.mix) { nextOf(v); v.list = v.round; v.round = null; } v.i = 0; }
+    const g = takeGhost(v);
     showItem();
+    if (g && V === v) { ghost = g; $('stage').append(g.el); g.t = setTimeout(unghost, 5000); }
     return true;
   }
   /* 이어보기: 다음 GIF를 미리 풀어 두어 넘어갈 때 멈칫하지 않게 한다. 너무 큰 것은 메모리를 아끼려고 그때 연다. */
@@ -1920,7 +1941,7 @@
     const i = list.findIndex(x => x.id === id);
     if (i < 0) return;
     resetTouch();
-    V = { list, i, url: null, tok: 0, fromCam, pg: [], z: 1, x: 0, y: 0, done: null };
+    V = { list, i, url: null, tok: 0, fromCam, pg: [], z: 1, x: 0, y: 0, zoom: {}, done: null };
     const vw = $('viewer'), it = list[i], t = !fromCam && !calm && isPic(it) && tileOf(id), im = t && t.querySelector('img');
     vw.classList.toggle('top', fromCam);   // 카메라 위에 띄운다
     vw.classList.remove('bare');
@@ -1947,27 +1968,45 @@
   const lowOf = () => { const v = S && +S.cfg.low; return v >= -1 && v <= 1 ? v : 0; };
   const setLow = v => { V.low = v; $('viewer').style.setProperty('--low', (50 + v * 50) + '%'); };
   /* 확대하지 않은 사진의 위아래로 남는 자리(px) */
-  function spare() {
-    const st = $('stage'), e = V && V.pg[1] && [...V.pg[1].querySelectorAll('img, canvas')].find(x => x.naturalWidth);
+  const picOf = p => p && [...p.querySelectorAll('img, canvas')].find(x => x.naturalWidth);
+  function spare(e = V && picOf(V.pg[1])) {
+    const st = $('stage');
     return e ? Math.max(0, st.clientHeight - e.naturalHeight * Math.min(st.clientWidth / e.naturalWidth, st.clientHeight / e.naturalHeight)) : 0;
   }
   /* 화면을 거의 채우는 긴 사진인지 */
   const isTall = free => free < $('stage').clientHeight * .25;
-  /* 확대하지 않았을 때 사진이 있을 자리. 이어보기 하는 동안에는 긴 GIF를 내려 둔 만큼(V.drop) 다음 긴 GIF도 내려서 보여 준다. */
-  function homeY() {
-    if (!V || !V.play || !V.drop || !V.pg[1] || ![...V.pg[1].querySelectorAll('img, canvas')].some(x => x.naturalWidth)) return 0;
-    const free = spare(), min = -free * (1 + V.low) / 2;
+  /* 크게 보는 동안 키운 크기와 옮긴 자리는 다음 사진·GIF에도 이어진다(닫으면 처음으로). 가로 사진에서 정한 것은 가로 사진에만, 나머지는 나머지끼리.
+     V.zoom[모양] = { z, x, cy·f: 화면 가운데에서 벗어난 거리·비율, over }, V.drop: 키우지 않은 긴 사진을 내려 둔 만큼 */
+  const isImg = () => !!V && V.list[V.i].kind === 'image';
+  const shape = (e = V && picOf(V.pg[1])) => !e ? '' : e.naturalWidth > e.naturalHeight ? 'wide' : 'tall';
+  function homeY(e = V && picOf(V.pg[1])) {
+    if (!V || !V.drop || !e || !isImg()) return 0;
+    const free = spare(e), min = -free * (1 + V.low) / 2;
     return isTall(free) ? Math.max(min, Math.min(min + $('stage').clientHeight / 2, V.drop)) : 0;
   }
-  /* 이어보기에서 키운 크기와 자리는 다음 GIF에도 이어진다. 가로 GIF에서 키운 것은 가로 GIF에만, 나머지는 나머지끼리. */
-  const shape = () => { const e = V && V.pg[1] && [...V.pg[1].querySelectorAll('img, canvas')].find(x => x.naturalWidth); return !e ? '' : e.naturalWidth > e.naturalHeight ? 'wide' : 'tall'; };
-  const keepZoom = () => { const k = V && V.play && shape(); const m = k && limits(); if (m) V.zoom[k] = { z: V.z, x: V.x, cy: V.y + m.c, f: m.room > 1 ? (V.y + m.c) / m.room : null, over: V.over || 0 }; };
+  const keepZoom = () => { const k = isImg() && shape(), m = k && limits(); if (m) V.zoom[k] = { z: V.z, x: V.x, cy: V.y + m.c, f: m.room > 1 ? (V.y + m.c) / m.room : null, over: V.over || 0 }; };
+  /* 그림 e 를 이어받은 크기로 보여 줄 때의 값 */
+  function kept(e) {
+    const m = V.zoom[shape(e)];
+    if (!m || m.z === 1) return { z: 1, x: 0, y: homeY(e), over: 0 };
+    const q = limits(e, m.z), cy = m.f !== null && q.room > 1 ? m.f * q.room : m.cy;
+    return { z: m.z, x: Math.max(-q.mx, Math.min(q.mx, m.x)), y: Math.max(-q.my - q.room, Math.min(q.my + q.room + m.over, cy)) - q.c, over: m.over };
+  }
   const goHome = () => {
-    if (!V || !V.play || touching()) return;
-    const k = shape(), m = k && V.zoom[k];
-    if (m && m.z !== 1) { V.z = m.z; V.x = m.x; V.over = m.over; const q = limits(); V.y = (m.f !== null && q.room > 1 ? m.f * q.room : m.cy) - q.c; clampPan(); } else { V.z = 1; V.x = 0; V.y = homeY(); }
+    if (!V || touching()) return;
+    const e = isImg() && picOf(V.pg[1]), t = e ? kept(e) : { z: 1, x: 0, y: 0, over: 0 };
+    V.z = t.z; V.x = t.x; V.y = t.y; V.over = t.over;
     applyZoom(false);
   };
+  const moveOf = t => t.z === 1 && !t.x && !t.y ? '' : `translate3d(${t.x}px,${t.y}px,0) scale(${t.z})`;
+  /* 옆에서 들어올 사진도 미리 같은 크기로 맞춰 두어, 넘어간 뒤에 덜컥 커지지 않게 한다 */
+  function readyNear() {
+    if (!V) return;
+    for (const k of [0, 2]) {
+      const p = V.pg[k], it = V.list[V.i + k - 1], e = it && it.kind === 'image' && picOf(p);
+      if (e) for (const x of p.querySelectorAll('img')) { x.style.transition = 'none'; x.style.transform = moveOf(kept(e)); }
+    }
+  }
   /* 지금 화면에서 사진이 실제로 차지하는 자리(끌거나 확대한 상태 그대로) */
   function mediaRect() {
     const p = V && V.pg[1], els = p ? [...p.querySelectorAll('.full, video, .ph')] : [], e = els.find(x => x.naturalWidth || x.videoWidth) || els[0];
@@ -1988,6 +2027,7 @@
     if (V.fixed) { V.fixed.width = V.fixed.height = 0; V.fixed = null; }
     V.raw = null; $('gifSet').hidden = true; $('gifSet').replaceChildren();
     if (V.url) { URL.revokeObjectURL(V.url); V.url = null; }
+    dropGhost();
     if (!keep) $('stage').replaceChildren();
   }
   function closeViewer() {
@@ -2040,19 +2080,19 @@
   const settle = () => { if (V && V.done) V.done(); };
   function place(dx, anim) {
     if (!V) return;
-    V.pg.forEach((p, k) => { if (p) { p.style.transition = anim ? `transform .3s ${EASE}` : 'none'; p.style.transform = `translate3d(${(k - 1) * pageW() + dx}px,0,0)`; } });
+    V.pg.forEach((p, k) => { if (p) { p.style.transition = anim ? `transform .3s ${EASE}` : 'none'; p.style.transform = `translate3d(${(k - 1) * pageW() + dx}px,0,0)`; p.style.overflow = dx || k !== 1 ? 'hidden' : ''; } });
   }
   function applyZoom(anim) {
     if (!V || !V.pg[1]) return;
-    for (const e of V.pg[1].querySelectorAll('img, canvas')) { e.style.transition = anim ? `transform .26s ${EASE}` : 'none'; e.style.transform = V.z === 1 && !V.x && !V.y ? '' : `translate3d(${V.x}px,${V.y}px,0) scale(${V.z})`; }
+    for (const e of V.pg[1].querySelectorAll('img, canvas')) { e.style.transition = anim ? `transform .26s ${EASE}` : 'none'; e.style.transform = moveOf(V); }
   }
   /* 확대한 사진이 화면 밖으로 나가 버리지 않게 옮길 수 있는 만큼만 */
   /* 지금 크기에서 움직일 수 있는 범위. mx·my: 화면보다 커서 밀어 볼 수 있는 만큼, room: 화면보다 작아서 위아래로 남는 만큼, c: 내려 둔 만큼 사진 가운데가 화면 가운데에서 벗어난 거리 */
-  function limits() {
-    const st = $('stage'), e = V.pg[1] && [...V.pg[1].querySelectorAll('img, canvas')].find(x => x.naturalWidth);
+  function limits(e = picOf(V.pg[1]), z = V.z) {
+    const st = $('stage');
     if (!e) return null;
-    const k = Math.min(st.clientWidth / e.naturalWidth, st.clientHeight / e.naturalHeight) * V.z, w = e.naturalWidth * k, hh = e.naturalHeight * k;
-    return { mx: Math.max(0, (w - st.clientWidth) / 2), my: Math.max(0, (hh - st.clientHeight) / 2), room: Math.max(0, (st.clientHeight - hh) / 2), c: V.low * spare() / 2 * V.z };
+    const k = Math.min(st.clientWidth / e.naturalWidth, st.clientHeight / e.naturalHeight) * z, w = e.naturalWidth * k, hh = e.naturalHeight * k;
+    return { mx: Math.max(0, (w - st.clientWidth) / 2), my: Math.max(0, (hh - st.clientHeight) / 2), room: Math.max(0, (st.clientHeight - hh) / 2), c: V.low * spare(e) / 2 * z };
   }
   /* 키운 사진이 화면을 벗어나지 않게 한다. 위아래로 남는 자리가 있으면 그 안에서는 어디에 두어도 된다. V.over: 꾹 눌러 일부러 더 내린 만큼 */
   function clampPan() {
@@ -2072,7 +2112,7 @@
     const stale = () => S !== me || V !== v || v.tok !== tok;
     freeView(true); v.z = 1; v.x = v.y = v.over = 0; v.done = null;
     vHeadText(v, it);
-    $('vPip').hidden = !(isPic(it) && canPip()); $('vGif').hidden = !isGif(it); if (isGif(it)) stayAwake(v); $('vFav').classList.toggle('on', !!it.fav); $('vFix').classList.toggle('on', !!it.fix); $('vFix').disabled = !canFix(it);
+    $('vPip').hidden = !(isPic(it) && canPip()); $('vGif').hidden = !isGif(it); if (watching(v)) stayAwake(v); $('vFav').classList.toggle('on', !!it.fav); $('vFix').classList.toggle('on', !!it.fix); $('vFix').disabled = !canFix(it);
     $('vMemo').textContent = it.kind === 'note' ? '' : (it.memo || '');
     drawStrip();
     const vw = $('viewer');
@@ -2080,7 +2120,7 @@
     v.pg = [v.list[v.i - 1], it, v.list[v.i + 1]].map(x => x ? pageOf(x) : null);
     $('stage').replaceChildren(...v.pg.filter(Boolean)); place(0, false); goHome();
     const cur = v.pg[1], ph = cur.querySelector('.ph');
-    if (v.play && ph && !ph.naturalWidth) ph.addEventListener('load', () => { if (!stale()) goHome(); }, { once: true });
+    if (ph && !ph.naturalWidth) ph.addEventListener('load', () => { if (!stale()) goHome(); }, { once: true });
     if (wait) { await new Promise(r => setTimeout(r, wait)); if (stale()) return; }   // 띠를 훑는 동안에는 원본을 열지 않는다
     const say = t => { let p = cur.querySelector('.info'); if (!p) { p = h('p', { class: 'info' }); cur.append(p); } p.textContent = t; };
     const hush = () => { const p = cur.querySelector('.info'); if (p) p.remove(); };
@@ -2096,7 +2136,7 @@
     };
     if (it.kind === 'image') {
       let u = await whole('여는 중');
-      if (!u) { if (v.play && !stale()) playNext(v, tok, 2000); return; }
+      if (!u) { if (!stale()) unghost(); if (v.play && !stale()) playNext(v, tok, 2000); return; }
       if (isGif(it)) v.raw = got;
       if (it.fix && canFix(it)) {   // 딸깍 보정한 사진: 원본을 읽어 그 자리에서 보정해 보여 준다
         const t = setTimeout(() => { if (!stale()) say('보정하는 중'); }, 500);
@@ -2107,7 +2147,9 @@
           hush(); URL.revokeObjectURL(u); v.url = null;
           v.fixed = cv; cv.className = 'full'; cv.naturalWidth = cv.width; cv.naturalHeight = cv.height; cv.style.opacity = 1;
           cur.append(cv); if (ph) ph.style.visibility = 'hidden';
-          return applyZoom(false);
+          goHome(); unghost();
+          if (v.play) { playNext(v, tok, showSec() * 1000); readAhead(me, v, stale); }
+          return;
         }
         toast('보정을 못 해서 원래 사진을 보여 줍니다');
       }
@@ -2118,17 +2160,17 @@
           const pl = Gif.player(bytes, { alive: () => !stale(), onloop: () => !!v.play && goNext(v) });
           if (pl && pl.n === it.gp.n) {
             pl.range(it.gp.a, it.gp.b); pl.speed(it.gp.s || 1);
-            hush(); mountGif(v, pl); pl.play();
+            hush(); mountGif(v, pl); pl.play(); unghost();
             if (v.play) readAhead(me, v, stale);
             return;
           }
         } else { got = new Blob([Gif.retime(bytes, it.gp.s || 1)], { type: 'image/gif' }); URL.revokeObjectURL(u); u = v.url = URL.createObjectURL(got); }
       }
-      const len = v.play ? await gifLength(got).catch(() => 0) || 3000 : 0;
+      const len = !v.play ? 0 : isGif(it) ? await gifLength(got).catch(() => 0) || 3000 : showSec() * 1000;
       if (stale()) return;
       const img = h('img', { class: 'full', alt: '' });
-      img.onload = () => { if (stale()) return; hush(); goHome(); img.style.opacity = 1; if (ph) ph.style.visibility = 'hidden'; saveThumbFromImage(me, it, img); if (v.play) { playNext(v, tok, len); readAhead(me, v, stale); } };
-      img.onerror = () => { if (stale()) return; if (v.play) playNext(v, tok, 2000); say('이 형식은 여기서 볼 수 없습니다.\n"…"에서 꺼내서 보세요.'); };
+      img.onload = () => { if (stale()) return; hush(); goHome(); img.style.opacity = 1; unghost(); if (ph) ph.style.visibility = 'hidden'; saveThumbFromImage(me, it, img); if (v.play) { playNext(v, tok, len); readAhead(me, v, stale); } };
+      img.onerror = () => { if (stale()) return; unghost(); if (v.play) playNext(v, tok, 2000); say('이 형식은 여기서 볼 수 없습니다.\n"…"에서 꺼내서 보세요.'); };
       img.src = u; cur.append(img); applyZoom(false);
     } else if (it.kind === 'video') {
       const ready = x => x.addEventListener('playing', () => { if (ph) ph.style.visibility = 'hidden'; }, { once: true });
@@ -2157,7 +2199,7 @@
     if (!v.list[v.i + d]) return place(0, true);
     const end = () => { if (V !== v || v.done !== end) return; v.done = null; v.i += d; showItem(); };
     if (calm || !v.pg[1 + d]) { v.done = end; return end(); }
-    v.done = end; place(-d * pageW(), true);
+    v.done = end; readyNear(); place(-d * pageW(), true);
     setTimeout(end, 300);
   }
 
@@ -2221,7 +2263,7 @@
       }
       g.free = spare(); g.low = V.low; g.mode = 'lift'; clearTimeout(tapT); lastTap = null;
       const q = [...ps.values()][0], H = st.clientHeight; g.y = q.y; g.vy = V.y;
-      g.tall = isTall(g.free);   // 화면을 거의 채우는 긴 사진: 아래가 화면 밖으로 나가도 내릴 수 있다. 기억하지 않고, 다음 사진에서는 제자리로 온다
+      g.tall = isTall(g.free);   // 화면을 거의 채우는 긴 사진: 아래가 화면 밖으로 나가도 내릴 수 있다. 보는 동안에는 다음 긴 사진에도 이어진다
       g.min = -g.free * (1 + g.low) / 2; g.max = g.min + H / 2;
       lift(true);
     };
@@ -2245,6 +2287,7 @@
     st.addEventListener('pointerdown', e => {
       if (!V || e.button > 0 || !V.pg[1]) return;
       if (V.done) V.done();
+      dropGhost();
       const it = V.list[V.i];
       if (it.kind === 'note' && e.pointerType === 'mouse') return;   // 컴퓨터에서는 메모 글자를 긁을 수 있게
       if (it.kind === 'video' && !ps.size) {   // 영상 아래쪽 재생 막대를 만질 때는 넘기지 않는다
@@ -2290,6 +2333,7 @@
         g.mode = V.z > 1.01 && !fits && !edge ? 'pan' : Math.abs(dx) > Math.abs(dy) * 1.1 ? 'page' : dy > 0 ? 'close' : 'up';
         if (note && note.scrollHeight > note.clientHeight + 1 && g.mode !== 'page') g.mode = 'none';
         if (g.mode === 'up' && it.kind === 'video') g.mode = 'none';
+        if (g.mode === 'page') readyNear();
         if (g.mode === 'close') { g.tile = toTile(it); if (g.tile && isPic(it)) g.tile.style.visibility = 'hidden'; }   // 뒤 목록에서는 그 칸을 비워 둔다
         try { st.setPointerCapture(e.pointerId); } catch { /* 없어도 된다 */ }
       }
@@ -2319,7 +2363,8 @@
       if (k.mode === 'lift') { if (lost) { setLow(k.low); V.y = k.vy; applyZoom(false); } else if (k.tall) V.drop = V.y; else keepLow(); return lift(false); }
       if (k.mode === 'pan' && !lost) {   // 옆 끝을 한참 지나게 밀면 다음 것으로
         const m = limits(), past = m ? Math.abs(V.x) - m.mx : 0;
-        if (past > st.clientWidth * .2 && Math.abs(dx) > Math.abs(dy)) { const d = V.x < 0 ? 1 : -1; if (V.list[V.i + d] || (V.play && V.list.length > 1)) return step(d); }
+        const quick = Date.now() - k.t < 350 && vx * dx > 0 && Math.abs(vx) > .4 && Math.abs(dx) > 80 && Math.abs(dx) > Math.abs(dy) * 2;   // 빠르게 쓱 밀면 넘기기, 천천히 밀면 사진 안에서 움직이기
+        if (quick || (past > st.clientWidth * .2 && Math.abs(dx) > Math.abs(dy))) { const d = dx < 0 ? 1 : -1; if (V.list[V.i + d] || (V.play && V.list.length > 1)) return step(d); }
       }
       if (k.mode === 'pan') { V.x += vx * 90; V.y += vy * 90; clampPan(); keepZoom(); return applyZoom(true); }
       if (k.mode === 'page') {
@@ -2605,7 +2650,7 @@
     v.gif = pl; pl.cv.className = 'full'; pl.cv.style.opacity = 1;
     cur.append(pl.cv);
     const ph = cur.querySelector('.ph'); if (ph) ph.style.visibility = 'hidden';
-    if (v.play) goHome(); else applyZoom(false);
+    goHome();
   }
   /* GIF마다 속도와 되풀이할 구간을 정한다. it.gp = { s: 속도, a·b: 처음·마지막 장면, n: 전체 장면 수 }. 원본은 그대로다. 만질 때마다 바로 저장한다. */
   $('vGif').onclick = async () => {
@@ -2788,14 +2833,23 @@
   };
   $('selPlay').onclick = () => {
     if (!view.sel || !view.sel.size || job || !S) return;
-    const by = new Map(S.items.map(it => [it.id, it])), n = view.sel.size, its = [...view.sel].map(id => by.get(id)).filter(it => it && isGif(it));   // 고른 순서대로
-    if (!its.length) return dlg({ title: 'GIF를 골라 주세요', text: '이어보기는 GIF만 됩니다.', cancel: null });
+    const by = new Map(S.items.map(it => [it.id, it])), n = view.sel.size, got = [...view.sel].map(id => by.get(id)).filter(it => it && it.kind === 'image'), gifs = got.filter(isGif), its = gifs.length ? gifs : got;   // 고른 순서대로. GIF가 있으면 GIF만, 없으면 사진 슬라이드쇼
+    if (!its.length) return dlg({ title: '사진이나 GIF를 골라 주세요', text: '이어보기는 사진과 GIF만 됩니다.', cancel: null });
     view.sel = null; render();
-    startPlay(its, its.length < n ? `GIF가 아닌 ${n - its.length}개는 빼고 이어봅니다` : '');
+    startPlay(its, its.length < n ? `${gifs.length ? 'GIF가' : '사진이'} 아닌 ${n - its.length}개는 빼고 이어봅니다` : '');
   };
-  $('bPlay').onclick = () => { if (S && !job) startPlay(albumGifs()); };
-  $('bMix').onclick = () => { if (S && !job) startPlay(shuffled(albumGifs()), '섞어서 이어봅니다', true); };
+  /* 앨범(또는 하트 목록)을 한 번에 이어보기. 사진과 GIF가 섞여 있으면 무엇을 볼지 묻는다. */
+  function playHere(mix) {
+    if (!S || job) return;
+    const all = playable(), gifs = all.filter(isGif), pics = all.filter(it => !isGif(it));
+    const go = its => startPlay(mix ? shuffled(its) : its, mix ? '섞어서 이어봅니다' : '', mix);
+    if (!gifs.length || !pics.length) return go(all);
+    sheet(mix ? '무엇을 섞어서 볼까요?' : '무엇을 볼까요?', [[`사진만 (${pics.length}장)`, () => go(pics)], [`GIF만 (${gifs.length}개)`, () => go(gifs)], [`사진과 GIF 모두 (${all.length}개)`, () => go(all)]]);
+  }
+  $('bPlay').onclick = () => playHere(false);
+  $('bMix').onclick = () => playHere(true);
   /* GIF를 보는 동안 아이폰 화면이 저절로 꺼지지 않게 한다. 아이폰이 도중에 풀면 다시 건다. */
+  const watching = v => !!v.play || isGif(v.list[v.i]);   // 손대지 않고 보고 있는 중: 이어보기, 슬라이드쇼, GIF
   async function stayAwake(v) {
     if (v.awake || v.waking || !navigator.wakeLock) return;
     v.waking = true;
@@ -2803,7 +2857,7 @@
       const w = await navigator.wakeLock.request('screen');
       if (V !== v) return void w.release().catch(() => {});
       v.awake = w;
-      if (w.addEventListener) w.addEventListener('release', () => { if (v.awake === w) v.awake = null; if (V === v && !document.hidden) setTimeout(() => { if (V === v && isGif(v.list[v.i])) stayAwake(v); }, 1000); });
+      if (w.addEventListener) w.addEventListener('release', () => { if (v.awake === w) v.awake = null; if (V === v && !document.hidden) setTimeout(() => { if (V === v && watching(v)) stayAwake(v); }, 1000); });
     } catch { /* 없어도 된다 */ }
     finally { v.waking = false; }
   }
@@ -2812,7 +2866,7 @@
     openViewer(its[0].id, its);
     if (!V) return;
     const v = V;
-    V.play = true; V.zoom = {}; V.mix = !!mix; $('viewer').classList.add('bare');
+    V.play = true; V.zoom = {}; V.mix = !!mix; V.fade = its.some(it => !isGif(it)); stayAwake(v); $('viewer').classList.add('bare');
     toast(say || '톡 누르면 단추가 나오고, 끌어내리면 끝납니다');
   }
   $('vDel').onclick = () => { settle(); if (V && S) deleteCurrent(V.list[V.i]); };
@@ -2880,6 +2934,7 @@
     ['암호 바꾸기', changePass],
     ['가짜 암호 만들기 · 바꾸기', setDecoy],
     [`자동 잠금: ${(S.cfg.idle || 3)}분 동안 안 만지면`, setIdle],
+    [`슬라이드쇼: 사진 한 장에 ${showSec()}초`, () => sheet('사진 한 장을 몇 초 동안 볼까요?', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => [`${n}초`, async () => { S.cfg.show = n; await saveCfg(); }]))],
     [`백업 파일 만들기 · ${bkText()}`, backup],
     ['백업 파일에서 되살리기', () => openPicker('inRestore')],
     ['보관함 점검 (전부 제대로 들어 있는지)', checkVault],

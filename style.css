@@ -240,6 +240,7 @@ progress { width: 100%; height: 10px; accent-color: #ff9f0a; }
 .pg .ph:not([src]) { visibility: hidden; }
 .pg canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: 50% var(--low, 50%); pointer-events: none; }
 .pg .full { opacity: 0; }
+.pg.leaving { background: #000; overflow: hidden; pointer-events: none; }
 /* 영상은 위·아래 단추에 재생 막대가 가리지 않게 그 사이에 둔다 */
 .pg.video .ph, .pg.video video { position: absolute; left: 0; width: 100%; top: var(--vt, 60px); height: calc(100% - var(--vt, 60px) - var(--vb, 120px)); object-fit: contain; }
 #stage > video { position: absolute; inset: 0; width: 100%; height: 100%; }
